@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 base64 = "0.22"
@@ -38,3 +38,5 @@ wayland-scanner = "0.31"
 webrtc = "0.21"
 rtc = "0.21"
 async-trait = "0.1"
+evdev = "0.13"
+zbus = { version = "5", default-features = false, features = ["tokio"] }

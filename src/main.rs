@@ -1,13 +1,17 @@
 mod apps;
 mod auth;
+mod clip;
 mod config;
 mod encoder;
 mod http;
 mod hypr;
+mod ime;
 mod net;
+mod notify;
 mod phone;
 mod stream;
 mod thumbs;
+mod touch;
 mod windows;
 mod wl;
 
@@ -29,6 +33,7 @@ pub struct Ctx {
     pub apps: Arc<RwLock<Vec<apps::App>>>,
     pub auth: auth::Auth,
     pub stream: Arc<stream::StreamMgr>,
+    pub touch: touch::Touch,
 }
 
 impl Ctx {
@@ -118,6 +123,7 @@ async fn run(config_path: Option<PathBuf>) -> Result<()> {
     let hypr = hypr::Hypr::detect()?;
     let wl = wl::Wl::start()?;
     let phone = phone::Phone::new(hypr.clone(), cfg.clone());
+    ime::resume().await;
     if let Err(e) = phone.recover().await {
         tracing::error!("recovering previous session: {e:#}");
     }
@@ -127,12 +133,14 @@ async fn run(config_path: Option<PathBuf>) -> Result<()> {
         apps: Default::default(),
         auth: auth::Auth::load()?,
         stream: Default::default(),
+        touch: Default::default(),
         cfg: cfg.clone(),
         hypr: hypr.clone(),
         wl,
         phone,
     });
     ctx.reload_apps().await;
+    notify::spawn(ctx.clone());
 
     // Pick the encoder in the background so the first session starts fast.
     {

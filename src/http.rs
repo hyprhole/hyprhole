@@ -3,11 +3,11 @@
 use crate::Ctx;
 use crate::auth::COOKIE;
 use axum::body::Body;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -182,7 +182,7 @@ async fn events(State(ctx): St) -> Sse<impl futures::Stream<Item = Result<SseEve
 async fn get_settings(State(ctx): St) -> Result<impl IntoResponse, ApiError> {
     let s = ctx.phone.settings().await;
     let frame = ctx.hypr.frame_style().await?;
-    Ok(Json(json!({ "borders": s.borders, "fit_keyboard": s.fit_keyboard, "frame": frame })))
+    Ok(Json(json!({ "borders": s.borders, "fit_keyboard": s.fit_keyboard, "touch": s.touch, "frame": frame })))
 }
 
 /// Change some settings; fields left out keep their value.
@@ -205,6 +205,98 @@ async fn not_found() -> impl IntoResponse {
     (StatusCode::NOT_FOUND, Body::from("not found"))
 }
 
+const MAX_UPLOAD: usize = 512 << 20;
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    name: String,
+}
+
+/// A file shared from the phone (raw body) lands in ~/Downloads.
+async fn upload(Query(q): Query<UploadQuery>, body: axum::body::Bytes) -> Result<impl IntoResponse, ApiError> {
+    let path = save_download(&q.name, &body).await?;
+    Ok(Json(json!({ "path": path })))
+}
+
+/// PWA Web Share Target: files → ~/Downloads, text/URL → pasted into the open window.
+async fn share(State(ctx): St, mut form: Multipart) -> Result<impl IntoResponse, ApiError> {
+    let (mut title, mut text, mut url) = (String::new(), String::new(), String::new());
+    while let Some(field) = form.next_field().await.map_err(|e| bad(e.to_string()))? {
+        let name = field.name().unwrap_or_default().to_owned();
+        match name.as_str() {
+            "files" => {
+                let file = field.file_name().unwrap_or("shared-file").to_owned();
+                let data = field.bytes().await.map_err(|e| bad(e.to_string()))?;
+                if !data.is_empty() {
+                    save_download(&file, &data).await?;
+                }
+            }
+            "title" | "text" | "url" => {
+                let v = field.text().await.map_err(|e| bad(e.to_string()))?;
+                *match name.as_str() {
+                    "title" => &mut title,
+                    "text" => &mut text,
+                    _ => &mut url,
+                } = v;
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = shared_text(&title, &text, &url) {
+        if ctx.phone.active().await.is_some() {
+            crate::clip::paste(&ctx, &t).await?;
+        } else {
+            crate::clip::set(&t).await?;
+        }
+    }
+    Ok(Redirect::to("/"))
+}
+
+/// What to paste for a share: the text, plus the URL if the text doesn't already contain it
+/// (apps put the link in either field); the title only when there's nothing else.
+fn shared_text(title: &str, text: &str, url: &str) -> Option<String> {
+    let (text, url) = (text.trim(), url.trim());
+    let s = match (text.is_empty(), url.is_empty()) {
+        (false, false) if !text.contains(url) => format!("{text} {url}"),
+        (false, _) => text.to_owned(),
+        (true, false) => url.to_owned(),
+        (true, true) => title.trim().to_owned(),
+    };
+    (!s.is_empty()).then_some(s)
+}
+
+/// A safe file name inside ~/Downloads that doesn't overwrite anything.
+fn download_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default().replace('\0', "");
+    let base = base.trim_start_matches('.').trim();
+    let base = if base.is_empty() { "shared-file" } else { base };
+    let (stem, ext) = match base.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (base, String::new()),
+    };
+    let mut p = dir.join(base);
+    let mut n = 1;
+    while p.exists() {
+        p = dir.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    p
+}
+
+async fn save_download(name: &str, data: &[u8]) -> Result<String, ApiError> {
+    let dir = crate::config::home().join("Downloads");
+    tokio::fs::create_dir_all(&dir).await.map_err(anyhow::Error::from)?;
+    let path = download_path(&dir, name);
+    tokio::fs::write(&path, data).await.map_err(anyhow::Error::from)?;
+    let shown = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    tracing::info!("received {} from the phone ({} bytes)", path.display(), data.len());
+    let _ = tokio::process::Command::new("notify-send")
+        .args(["-a", "Hyprhole", "Received from your phone"])
+        .arg(format!("{shown} is in Downloads"))
+        .spawn();
+    Ok(path.to_string_lossy().into_owned())
+}
+
 pub fn router(ctx: Arc<Ctx>) -> Router {
     let api = Router::new()
         .route("/api/windows", get(windows))
@@ -215,6 +307,8 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/api/session", post(session).delete(end_session))
         .route("/api/events", get(events))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/upload", post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
+        .route("/share", post(share).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
         .route_layer(middleware::from_fn_with_state(ctx.clone(), require_auth));
     Router::new()
         .route("/", get(asset!("index.html", "text/html; charset=utf-8")))
@@ -230,4 +324,30 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .fallback(not_found)
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
         .with_state(ctx)
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::{download_path, shared_text};
+
+    #[test]
+    fn shared_text_combines_without_duplicating_the_link() {
+        assert_eq!(shared_text("T", "look", "https://x.y").as_deref(), Some("look https://x.y"));
+        assert_eq!(shared_text("T", "look https://x.y", "https://x.y").as_deref(), Some("look https://x.y"));
+        assert_eq!(shared_text("T", "", "https://x.y").as_deref(), Some("https://x.y"));
+        assert_eq!(shared_text("Title", " ", "").as_deref(), Some("Title"));
+        assert_eq!(shared_text("", "", ""), None);
+    }
+
+    #[test]
+    fn download_names_are_confined_and_unique() {
+        let dir = std::env::temp_dir().join(format!("hyprhole-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(download_path(&dir, "../../etc/passwd"), dir.join("passwd"));
+        assert_eq!(download_path(&dir, ".bashrc"), dir.join("bashrc"));
+        assert_eq!(download_path(&dir, ""), dir.join("shared-file"));
+        std::fs::write(dir.join("a.pdf"), b"x").unwrap();
+        assert_eq!(download_path(&dir, "a.pdf"), dir.join("a (1).pdf"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

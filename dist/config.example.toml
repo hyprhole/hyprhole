@@ -16,7 +16,7 @@ interfaces = []
 encoder = "auto"
 vaapi_device = "/dev/dri/renderD128"
 bitrate_kbps = 6000
-max_fps = 60
+max_fps = 120   # each phone gets its own display rate (60, 90, 120 Hz) up to this
 
 # Phone screen: apps lay out at the phone's CSS size, rendered at up to max_scale.
 max_scale = 2.0
@@ -36,3 +36,8 @@ workspace_name = "hyprhole"
 # Window classes never offered to the phone, and closed if they open on the phone
 # monitor (screensavers that open a window on every monitor).
 # hidden_classes = ["org.omarchy.screensaver"]
+
+# While a phone is connected Hyprhole is the input method, so the phone keyboard opens
+# when the app focuses a text field. The desktop's input method service pauses meanwhile
+# (Omarchy's fcitx5 provides XCompose). Empty: never pause (keyboard via the ⌨ button only).
+# input_method_service = "omarchy-fcitx5.service"

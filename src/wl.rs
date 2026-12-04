@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use wayland_client::backend::ObjectId;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_buffer, wl_output, wl_registry, wl_seat, wl_shm, wl_shm_pool};
@@ -27,6 +27,9 @@ use wayland_protocols::ext::image_capture_source::v1::client::{
 use wayland_protocols::ext::image_copy_capture::v1::client::{
     ext_image_copy_capture_frame_v1 as cap_frame, ext_image_copy_capture_manager_v1 as cap_mgr,
     ext_image_copy_capture_session_v1 as cap_session,
+};
+use wayland_protocols_misc::zwp_input_method_v2::client::{
+    zwp_input_method_manager_v2 as im_mgr, zwp_input_method_v2 as im,
 };
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1 as vk_mgr, zwp_virtual_keyboard_v1 as vk,
@@ -135,6 +138,23 @@ pub enum InputEv {
     },
 }
 
+/// Dominant colours of the top and bottom pixel rows of the streamed window (RGB),
+/// so the phone can paint its status and navigation bars to match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chrome {
+    pub top: [u8; 3],
+    pub bottom: [u8; 3],
+}
+
+/// Text field focus in the focused app, as the input method sees it (text-input-v3):
+/// whether one is focused, and its content purpose/hints (zwp_text_input_v3 enums).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Ime {
+    pub active: bool,
+    pub purpose: u32,
+    pub hint: u32,
+}
+
 pub const BTN_LEFT: u32 = 0x110;
 pub const BTN_RIGHT: u32 = 0x111;
 pub const BTN_MIDDLE: u32 = 0x112;
@@ -151,6 +171,8 @@ enum Cmd {
         max_fps: u32,
     },
     StreamWindow(Option<String>),
+    /// Paint the pointer into the stream (a mouse on the phone) or not (touch).
+    StreamCursor(bool),
     StreamStop,
     InputBind {
         output: String,
@@ -168,6 +190,8 @@ enum Cmd {
 pub struct Wl {
     tx: mpsc::Sender<Cmd>,
     waker: Arc<UnixStream>,
+    chrome: watch::Receiver<Option<Chrome>>,
+    ime: watch::Receiver<Ime>,
 }
 
 impl Wl {
@@ -184,8 +208,10 @@ impl Wl {
         let (wake_w, wake_r) = UnixStream::pair()?;
         wake_r.set_nonblocking(true)?;
         let (ready_tx, ready_rx) = mpsc::channel::<Result<()>>();
+        let (chrome_tx, chrome) = watch::channel(None);
+        let (ime_tx, ime) = watch::channel(Ime::default());
         std::thread::Builder::new().name("wayland".into()).spawn(move || {
-            if let Err(e) = run(conn, rx, wake_r, ready_tx.clone()) {
+            if let Err(e) = run(conn, rx, wake_r, ready_tx.clone(), chrome_tx, ime_tx) {
                 tracing::error!("wayland thread exited: {e:#}");
                 // After startup nobody is listening any more: capture and input are
                 // gone for good, so exit and let systemd restart the daemon.
@@ -195,7 +221,7 @@ impl Wl {
             }
         })?;
         ready_rx.recv().context("wayland thread died during startup")??;
-        Ok(Self { tx, waker: Arc::new(wake_w) })
+        Ok(Self { tx, waker: Arc::new(wake_w), chrome, ime })
     }
 
     fn send(&self, c: Cmd) {
@@ -233,8 +259,19 @@ impl Wl {
     pub fn stream_window(&self, window: Option<String>) {
         self.send(Cmd::StreamWindow(window));
     }
+    pub fn stream_cursor(&self, show: bool) {
+        self.send(Cmd::StreamCursor(show));
+    }
     pub fn stream_stop(&self) {
         self.send(Cmd::StreamStop);
+    }
+    /// Edge colours of the streamed window, updated at most a few times a second.
+    pub fn chrome(&self) -> watch::Receiver<Option<Chrome>> {
+        self.chrome.clone()
+    }
+    /// Text field focus while input is bound (we are the input method then).
+    pub fn ime(&self) -> watch::Receiver<Ime> {
+        self.ime.clone()
     }
     pub fn input_bind(&self, output: &str) {
         self.send(Cmd::InputBind { output: output.into() });
@@ -315,6 +352,7 @@ struct StreamPlan {
     source: StreamSource,
     slot: Arc<FrameSlot>,
     min_interval: Duration,
+    cursor: bool,
     live: bool,
 }
 
@@ -340,6 +378,7 @@ struct Cap {
     started: Instant,
     last_frame: Option<Instant>,
     next_capture: Option<Instant>,
+    last_chrome: Option<Instant>,
     dead: bool,
 }
 
@@ -602,6 +641,11 @@ struct Input {
     hold_until: Instant,
     pressed: bool,
     mods_active: bool,
+    /// Input method role: tells us when a text field gets focus. Only one client can
+    /// hold it, so it's retried while another input method (fcitx5) still has it.
+    im: Option<im::ZwpInputMethodV2>,
+    im_pending: Ime,
+    im_retry_at: Option<Instant>,
 }
 
 struct State {
@@ -613,6 +657,7 @@ struct State {
     map_mgr: Option<map_mgr::HyprlandToplevelMappingManagerV1>,
     vp_mgr: Option<vp_mgr::ZwlrVirtualPointerManagerV1>,
     vk_mgr: Option<vk_mgr::ZwpVirtualKeyboardManagerV1>,
+    im_mgr: Option<im_mgr::ZwpInputMethodManagerV2>,
     outputs: HashMap<u32, OutputInfo>,
     toplevels: HashMap<ObjectId, Toplevel>,
     caps: HashMap<u64, Cap>,
@@ -621,6 +666,8 @@ struct State {
     stream: Option<StreamPlan>,
     input: Option<Input>,
     epoch: Instant,
+    chrome: watch::Sender<Option<Chrome>>,
+    ime: watch::Sender<Ime>,
 }
 
 fn run(
@@ -628,6 +675,8 @@ fn run(
     rx: mpsc::Receiver<Cmd>,
     mut waker: UnixStream,
     ready: mpsc::Sender<Result<()>>,
+    chrome: watch::Sender<Option<Chrome>>,
+    ime: watch::Sender<Ime>,
 ) -> Result<()> {
     let (globals, mut queue): (_, EventQueue<State>) = registry_queue_init(&conn)?;
     let qh = queue.handle();
@@ -647,6 +696,7 @@ fn run(
     let seat = globals.bind(&qh, 1..=9, ()).ok();
     let vp_mgr = globals.bind(&qh, 1..=2, ()).ok();
     let vk_mgr = globals.bind(&qh, 1..=1, ()).ok();
+    let im_mgr = globals.bind(&qh, 1..=1, ()).ok();
     let mut outputs = HashMap::new();
     for g in globals.contents().clone_list() {
         if g.interface == wl_output::WlOutput::interface().name {
@@ -663,6 +713,7 @@ fn run(
         map_mgr,
         vp_mgr,
         vk_mgr,
+        im_mgr,
         outputs,
         toplevels: HashMap::new(),
         caps: HashMap::new(),
@@ -671,6 +722,8 @@ fn run(
         stream: None,
         input: None,
         epoch: Instant::now(),
+        chrome,
+        ime,
     };
     queue.roundtrip(&mut state)?;
     queue.roundtrip(&mut state)?;
@@ -741,6 +794,9 @@ impl State {
                 t = t.min(at.saturating_duration_since(now));
             }
         }
+        if let Some(at) = self.input.as_ref().and_then(|i| i.im_retry_at) {
+            t = t.min(at.saturating_duration_since(now));
+        }
         if let Some(inp) = &self.input
             && !inp.queue.is_empty()
         {
@@ -772,6 +828,7 @@ impl State {
                     monitor,
                     slot,
                     min_interval: Duration::from_secs_f64(1.0 / max_fps.max(1) as f64),
+                    cursor: false,
                     live: false,
                 };
                 plan.source = plan.source_for(window);
@@ -792,6 +849,19 @@ impl State {
                 }
                 self.tick(qh);
             }
+            Cmd::StreamCursor(show) => {
+                let Some(plan) = self.stream.as_mut() else { return };
+                if plan.cursor == show {
+                    return;
+                }
+                // The cursor option is fixed per capture session: start a new one.
+                plan.cursor = show;
+                plan.live = false;
+                if let Some(k) = self.stream_key.take() {
+                    self.caps.remove(&k);
+                }
+                self.tick(qh);
+            }
             Cmd::StreamStop => self.stop_stream(),
             Cmd::InputBind { output } => {
                 self.drop_input();
@@ -806,6 +876,9 @@ impl State {
                     hold_until: Instant::now(),
                     pressed: false,
                     mods_active: false,
+                    im: None,
+                    im_pending: Ime::default(),
+                    im_retry_at: None,
                 });
                 self.tick(qh);
             }
@@ -845,6 +918,7 @@ impl State {
                 started: Instant::now(),
                 last_frame: None,
                 next_capture: None,
+                last_chrome: None,
                 dead: false,
             },
         );
@@ -861,7 +935,11 @@ impl State {
     }
 
     fn drop_input(&mut self) {
+        self.ime.send_if_modified(|cur| std::mem::take(cur) != Ime::default());
         if let Some(inp) = self.input.take() {
+            if let Some(m) = inp.im {
+                m.destroy();
+            }
             if let Some(p) = inp.pointer {
                 p.destroy();
             }
@@ -889,7 +967,8 @@ impl State {
             if let Some(source) = source {
                 let what = format!("{:?}", plan.source);
                 let kind = CapKind::Stream { slot: plan.slot.clone(), min_interval: plan.min_interval };
-                let key = self.new_cap(source, cap_mgr::Options::PaintCursors, kind, qh);
+                let opts = if plan.cursor { cap_mgr::Options::PaintCursors } else { cap_mgr::Options::empty() };
+                let key = self.new_cap(source, opts, kind, qh);
                 self.stream_key = Some(key);
                 self.stream.as_mut().unwrap().live = true;
                 tracing::info!("streaming {what}");
@@ -900,6 +979,14 @@ impl State {
             && let Some(out) = self.output_by_name(&inp.output_name)
         {
             self.bind_input(&out, qh);
+        }
+        if let (Some(seat), Some(mgr), Some(inp)) = (self.seat.clone(), self.im_mgr.clone(), self.input.as_mut())
+            && inp.pointer.is_some()
+            && inp.im.is_none()
+            && inp.im_retry_at.is_none_or(|t| t <= Instant::now())
+        {
+            inp.im = Some(mgr.get_input_method(&seat, qh, ()));
+            inp.im_retry_at = None;
         }
         self.pump_keys(qh);
         let now = Instant::now();
@@ -997,8 +1084,13 @@ impl State {
                 c.dead = true;
             }
             CapKind::Stream { slot, min_interval } => {
-                slot.put(frame);
                 let now = Instant::now();
+                if c.last_chrome.is_none_or(|t| now - t >= Duration::from_millis(250)) {
+                    c.last_chrome = Some(now);
+                    let ch = edge_colours(&frame);
+                    self.chrome.send_if_modified(|cur| (*cur != ch).then(|| *cur = ch).is_some());
+                }
+                slot.put(frame);
                 let earliest = c.last_frame.map(|t| t + *min_interval).unwrap_or(now);
                 c.last_frame = Some(now);
                 c.next_capture = Some(earliest.max(now));
@@ -1206,6 +1298,33 @@ impl State {
     }
 }
 
+/// Most common colour among samples across the top and bottom rows (a couple of
+/// pixels in, past any antialiased edge).
+fn edge_colours(f: &Frame) -> Option<Chrome> {
+    if f.width == 0 || f.height < 6 {
+        return None;
+    }
+    let row = |y: u32| -> [u8; 3] {
+        let mut counts: Vec<([u8; 3], u32)> = vec![];
+        for i in 0..32 {
+            let x = (f.width - 1) * i / 31;
+            let o = (y * f.stride + x * 4) as usize;
+            let p = &f.data[o..o + 3];
+            let rgb = match f.format {
+                PixFmt::Bgrx => [p[2], p[1], p[0]],
+                PixFmt::Rgbx => [p[0], p[1], p[2]],
+            };
+            match counts.iter_mut().find(|(c, _)| *c == rgb) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((rgb, 1)),
+            }
+        }
+        // max_by_key keeps the last maximum; reverse so ties go to the leftmost sample.
+        counts.iter().rev().max_by_key(|(_, n)| *n).map(|(c, _)| *c).unwrap_or_default()
+    };
+    Some(Chrome { top: row(2), bottom: row(f.height - 3) })
+}
+
 // ---------------------------------------------------------------- dispatch impls
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
@@ -1361,6 +1480,39 @@ impl Dispatch<cap_frame::ExtImageCopyCaptureFrameV1, u64> for State {
     }
 }
 
+impl Dispatch<im::ZwpInputMethodV2, ()> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &im::ZwpInputMethodV2,
+        event: im::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(inp) = state.input.as_mut().filter(|i| i.im.as_ref() == Some(proxy)) else { return };
+        match event {
+            im::Event::Activate => inp.im_pending = Ime { active: true, ..Default::default() },
+            im::Event::Deactivate => inp.im_pending.active = false,
+            im::Event::ContentType { hint, purpose } => {
+                inp.im_pending.hint = hint.into_result().map(|h| h.bits()).unwrap_or(0);
+                inp.im_pending.purpose = purpose.into_result().map(|p| p as u32).unwrap_or(0);
+            }
+            im::Event::Done => {
+                let new = inp.im_pending;
+                state.ime.send_if_modified(|cur| (*cur != new).then(|| *cur = new).is_some());
+            }
+            im::Event::Unavailable => {
+                // Another input method holds the role; try again shortly.
+                proxy.destroy();
+                inp.im = None;
+                inp.im_retry_at = Some(Instant::now() + Duration::from_secs(2));
+                tracing::debug!("input method role taken; retrying");
+            }
+            _ => {}
+        }
+    }
+}
+
 macro_rules! ignore_events {
     ($($t:ty),* $(,)?) => {$(
         impl Dispatch<$t, ()> for State {
@@ -1383,11 +1535,30 @@ ignore_events!(
     vp::ZwlrVirtualPointerV1,
     vk_mgr::ZwpVirtualKeyboardManagerV1,
     vk::ZwpVirtualKeyboardV1,
+    im_mgr::ZwpInputMethodManagerV2,
 );
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edge_colours_pick_the_dominant_row_colour() {
+        let (w, h) = (64u32, 10u32);
+        let mut data = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let o = ((y * w + x) * 4) as usize;
+                // BGRX: top half blue-ish bar with one odd pixel, bottom half grey.
+                let px = if y < 5 { if x == 0 { [0, 0, 255, 0] } else { [200, 30, 10, 0] } } else { [40, 40, 40, 0] };
+                data[o..o + 4].copy_from_slice(&px);
+            }
+        }
+        let f = Frame { width: w, height: h, stride: w * 4, format: PixFmt::Bgrx, data };
+        assert_eq!(edge_colours(&f), Some(Chrome { top: [10, 30, 200], bottom: [40, 40, 40] }));
+        let tiny = Frame { width: 4, height: 2, stride: 16, format: PixFmt::Rgbx, data: vec![0; 32] };
+        assert_eq!(edge_colours(&tiny), None);
+    }
 
     #[test]
     fn text_uses_printable_codes_with_shift() {

@@ -27,3 +27,14 @@ self.addEventListener('fetch', (e) => {
       .catch(() => caches.match(e.request)),
   );
 });
+
+// Tapping a desktop notification opens its window (or Windows) in the app.
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const addr = e.notification.data && e.notification.data.addr;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+    if (!list.length) return self.clients.openWindow(addr ? `/?open=${encodeURIComponent(addr)}` : '/');
+    list[0].postMessage({ t: 'open', addr });
+    return list[0].focus();
+  }));
+});

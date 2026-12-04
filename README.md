@@ -11,6 +11,8 @@ notifications or OSDs. When you leave the app, the window goes back where it cam
 - **Phone client**: a PWA served by the daemon, with an app drawer, recents (live
   thumbnails), and a fullscreen app view. A native Android/iOS app with the same
   features lives in [hyprhole-app](https://github.com/hyprhole/hyprhole-app).
+  The PWA is what's used and tested day to day; the native apps are untested on
+  real phones (they build in CI, nothing more).
   Both clients share the same settings, stored on the desktop.
 
 Phone and PC talk over your LAN or Tailscale.

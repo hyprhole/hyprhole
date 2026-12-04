@@ -255,6 +255,36 @@ check(typed && typed.startsWith(want), `typed text reached the window: ${JSON.st
 if (process.env.TYPE_MODE !== 'wtype') check(arrows === 'DABC', `arrow keys reached the window (${JSON.stringify(arrows)})`);
 await page.evaluate(() => document.documentElement.style.removeProperty('--safe-b'));
 
+// --- latency: a key typed on the phone until the terminal's echo is on the phone's
+// screen (input, app, capture, encode, network, decode; loopback network).
+const rtts = await page.evaluate(async () => {
+  const v = $('#video');
+  const c = document.createElement('canvas');
+  c.width = v.videoWidth >> 2; c.height = v.videoHeight >> 2;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  const snap = () => { g.drawImage(v, 0, 0, c.width, c.height); return g.getImageData(0, 0, c.width, c.height).data; };
+  const one = () => new Promise((res) => {
+    const base = snap(), t0 = performance.now();
+    send({ t: 'text', s: 'x' });
+    const cb = (now, meta) => {
+      const d = snap();
+      let diff = 0;
+      for (let i = 0; i < d.length; i += 4) diff += Math.abs(d[i] - base[i]) + Math.abs(d[i + 1] - base[i + 1]);
+      if (diff > 2000) res(meta.expectedDisplayTime - t0);
+      else if (performance.now() - t0 < 1500) v.requestVideoFrameCallback(cb);
+      else res(null);
+    };
+    v.requestVideoFrameCallback(cb);
+  });
+  const out = [];
+  for (let i = 0; i < 9; i++) { out.push(await one()); await new Promise((r) => setTimeout(r, 250)); }
+  return out;
+});
+const rttOk = rtts.filter((x) => x !== null).sort((a, b) => a - b);
+const median = rttOk[rttOk.length >> 1];
+log('key-to-screen latency (ms)', rtts.map((x) => (x === null ? '-' : x.toFixed(0))).join(' '), `median ${median && median.toFixed(0)}`);
+check(rttOk.length >= 7 && median < 150, `key typed on the phone is on its screen quickly (median ${median && median.toFixed(0)} ms)`);
+
 // --- scroll gesture (just make sure it doesn't error)
 await page.evaluate(() => { send({ t: 'move', x: 0.5, y: 0.5 }); send({ t: 'scroll', dx: 0, dy: 0.1 }); send({ t: 'scroll_end' }); });
 

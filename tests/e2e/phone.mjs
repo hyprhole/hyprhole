@@ -158,6 +158,10 @@ const stats = await page.evaluate(async () => {
 });
 log('inbound video stats', JSON.stringify(stats));
 check(stats && stats.framesDecoded > 0, 'frames decoded');
+// Latency: the daemon asks for no playout (smoothing) delay, so frames are shown as
+// soon as they're decoded.
+const pd = await page.evaluate(() => /a=extmap:\d+\S* http:\/\/www\.webrtc\.org\/experiments\/rtp-hdrext\/playout-delay/.test(S.pc.currentRemoteDescription.sdp));
+check(pd, 'playout delay 0 negotiated (frames shown as soon as decoded)');
 
 // --- notifications show on the phone monitor (a layer on every output) but never on the phone
 const topRight = (c, r) => c >= 4 && r <= 4;
@@ -337,6 +341,8 @@ check(!!resized, `monitor resized on viewport change (${resized && `${resized.wi
 // the encoder restarts at the new size; video must keep flowing afterwards
 const decoded = () => page.evaluate(async () => { for (const s of (await S.pc.getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video') return s.framesDecoded; return 0; });
 await sleep(1500);
+const jb = await page.evaluate(async () => { for (const s of (await S.pc.getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video') return { jb: s.jitterBufferDelay / s.jitterBufferEmittedCount * 1000, decode: s.totalDecodeTime / s.framesDecoded * 1000, frames: s.framesDecoded }; });
+log('phone-side delay per frame', `jitter buffer ${jb.jb.toFixed(1)} ms, decode ${jb.decode.toFixed(1)} ms over ${jb.frames} frames`);
 const d0 = await decoded();
 const flowing = await until(async () => (await decoded()) > d0 + 2, 5000);
 check(!!flowing, 'video still decoding after resize');

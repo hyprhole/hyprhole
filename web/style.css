@@ -214,6 +214,16 @@ button.primary:disabled { opacity: .5; }
 .fab svg { fill: none; }
 .fab.left { right: auto; left: 12px; }
 .fab.on { background: var(--accent); color: #06121f; opacity: 1; }
+/* iOS fallback when the keyboard couldn't open by itself (see onIme). */
+.type-pill {
+  position: absolute; left: 50%; bottom: calc(40px + var(--safe-b)); transform: translateX(-50%); z-index: 6;
+  height: 44px; padding: 0 18px; border-radius: 22px; border: 0; display: flex; align-items: center; gap: 8px;
+  background: var(--accent); color: #06121f; font-size: 15px; font-weight: 600;
+  box-shadow: 0 4px 16px rgba(0,0,0,.35); animation: pill-in .18s var(--ease);
+}
+.type-pill svg { fill: none; stroke: currentColor; }
+.type-pill:active { transform: translateX(-50%) scale(.94); }
+@keyframes pill-in { from { opacity: 0; transform: translate(-50%, 8px); } }
 .keyrow {
   position: absolute; left: 0; right: 0; bottom: 28px; display: flex; gap: 6px; padding: 6px; z-index: 6;
   background: rgba(15, 18, 23, .92); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);

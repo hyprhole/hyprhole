@@ -165,6 +165,9 @@ phone (PWA) ──HTTPS──▶ axum API: pairing, windows, thumbnails, apps, S
   when idle. RTP is forwarded into a webrtc-rs track (SSRC and payload type rewritten
   to the negotiated values; sequence numbers and timestamps kept continuous when the
   encoder restarts at a new size).
+  Every packet carries the playout-delay header extension set to 0, so the phone
+  shows frames as soon as they're decoded instead of buffering them (in the e2e run
+  this took the phone's buffering from ~250 ms to ~2 ms per frame).
 - **Input**: `zwlr_virtual_pointer_v1` bound to the phone output (absolute motion,
   buttons, finger-source axis with `axis_stop`) and `zwp_virtual_keyboard_v1`.
   - Text uses a US layout on the printable physical keycodes, and special keys use

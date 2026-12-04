@@ -7,7 +7,7 @@ use crate::phone::{Geometry, PhoneEvent};
 use crate::touch::Phase;
 use crate::wl::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, Chrome, FrameSlot, InputEv};
 use anyhow::{Context, Result};
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use rtc::interceptor::Registry;
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::RTCConfigurationBuilder;
@@ -16,7 +16,8 @@ use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_H264, MediaEng
 use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::sdp::RTCSessionDescription;
 use rtc::rtp_transceiver::rtp_sender::{
-    RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind,
+    RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
+    RTCRtpHeaderExtensionCapability, RtpCodecKind,
 };
 use rtc::shared::marshal::Unmarshal;
 use serde::Deserialize;
@@ -173,6 +174,11 @@ impl StreamMgr {
         let engine = || -> Result<(MediaEngine, Registry)> {
             let mut me = MediaEngine::default();
             me.register_codec(RTCRtpCodecParameters { rtp_codec: codec.clone(), payload_type: 96 }, RtpCodecKind::Video)?;
+            me.register_header_extension(
+                RTCRtpHeaderExtensionCapability { uri: PLAYOUT_DELAY_URI.into() },
+                RtpCodecKind::Video,
+                None,
+            )?;
             let registry = register_default_interceptors(Registry::new(), &mut me)?;
             Ok((me, registry))
         };
@@ -227,6 +233,7 @@ impl StreamMgr {
         let _ = tokio::time::timeout(Duration::from_secs(3), gather_rx.recv()).await;
         let local = pc.local_description().await.context("no local description")?;
         let pt = h264_payload_type(&local.sdp).context("browser did not accept H.264 constrained baseline")?;
+        let playout_delay = extmap_id(&local.sdp, PLAYOUT_DELAY_URI);
 
         // --- capture → encoder → RTP → track
         let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
@@ -272,6 +279,10 @@ impl StreamMgr {
                     seq_ts.apply(&mut pkt.header);
                     pkt.header.ssrc = ssrc;
                     pkt.header.payload_type = pt;
+                    if let Some(id) = playout_delay {
+                        // min = max = 0: show every frame as soon as it's decoded.
+                        let _ = pkt.header.set_extension(id, Bytes::from_static(&[0, 0, 0]));
+                    }
                     // "not bound yet" errors are expected until DTLS completes.
                     let _ = track.write_rtp(pkt).await;
                 }
@@ -339,6 +350,17 @@ impl Continuity {
         self.last_seq = h.sequence_number;
         self.last_ts = h.timestamp;
     }
+}
+
+/// Asks the phone's WebRTC stack to skip its smoothing buffer (render frames at once).
+const PLAYOUT_DELAY_URI: &str = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay";
+
+/// RTP header extension id the answer assigned to `uri` (`a=extmap:<id> <uri>`).
+fn extmap_id(sdp: &str, uri: &str) -> Option<u8> {
+    sdp.lines().find_map(|line| {
+        let (id, rest) = line.strip_prefix("a=extmap:")?.split_once(' ')?;
+        (rest.split_whitespace().next() == Some(uri)).then(|| id.split('/').next()?.parse().ok())?
+    })
 }
 
 fn h264_payload_type(sdp: &str) -> Option<u8> {
@@ -565,7 +587,7 @@ async fn handle_ctl(ctx: &Arc<Ctx>, dc: &Arc<dyn DataChannel>, ctl: Ctl) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{Continuity, h264_payload_type};
+    use super::{Continuity, PLAYOUT_DELAY_URI, extmap_id, h264_payload_type};
 
     #[test]
     fn encoder_restart_keeps_seq_and_ts_continuous() {
@@ -584,5 +606,12 @@ mod tests {
         let sdp = "v=0\r\na=rtpmap:96 VP8/90000\r\na=rtpmap:102 H264/90000\r\na=fmtp:102 packetization-mode=0;profile-level-id=42e01f\r\na=rtpmap:108 H264/90000\r\na=fmtp:108 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n";
         assert_eq!(h264_payload_type(sdp), Some(108));
         assert_eq!(h264_payload_type("a=rtpmap:96 VP8/90000"), None);
+    }
+
+    #[test]
+    fn finds_extmap_id() {
+        let sdp = "v=0\r\na=extmap:3 urn:ietf:params:rtp-hdrext:sdes:mid\r\na=extmap:7/sendonly http://www.webrtc.org/experiments/rtp-hdrext/playout-delay\r\n";
+        assert_eq!(extmap_id(sdp, PLAYOUT_DELAY_URI), Some(7));
+        assert_eq!(extmap_id(sdp, "urn:nope"), None);
     }
 }

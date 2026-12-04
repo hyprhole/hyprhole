@@ -173,7 +173,10 @@ impl StreamMgr {
         };
         let engine = || -> Result<(MediaEngine, Registry)> {
             let mut me = MediaEngine::default();
-            me.register_codec(RTCRtpCodecParameters { rtp_codec: codec.clone(), payload_type: 96 }, RtpCodecKind::Video)?;
+            me.register_codec(
+                RTCRtpCodecParameters { rtp_codec: codec.clone(), payload_type: 96 },
+                RtpCodecKind::Video,
+            )?;
             me.register_header_extension(
                 RTCRtpHeaderExtensionCapability { uri: PLAYOUT_DELAY_URI.into() },
                 RtpCodecKind::Video,

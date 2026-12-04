@@ -241,6 +241,8 @@ It checks:
 - virtual pointer, and typed text (mixed case, symbols, `åäö`, `✓`, backspace)
 - every key-row key visible and tappable with an iPhone safe area, and the arrows
   arriving in the window
+- latency: zero playout delay negotiated, and a key typed on the phone shows up in
+  its video quickly (logs the key-to-screen times; ~10–20 ms on loopback)
 - restore on home
 - launch + adopt, and launched apps going to a workspace above 5
 - monitor resize on viewport change, with video still decoding afterwards

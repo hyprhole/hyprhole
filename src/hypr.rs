@@ -7,10 +7,25 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::broadcast;
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct WorkspaceRef {
     pub id: i64,
     pub name: String,
+}
+
+impl<'de> Deserialize<'de> for WorkspaceRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            id: Option<i64>,
+            name: String,
+        }
+        let r = Raw::deserialize(d)?;
+        // Hyprland 0.57 leaves the id out of a monitor's activeWorkspace; numbered
+        // workspaces are named after their id.
+        let id = r.id.or_else(|| r.name.parse().ok()).unwrap_or(0);
+        Ok(Self { id, name: r.name })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -268,6 +283,19 @@ fn truncate(s: &str, n: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_ref_with_and_without_id() {
+        // Hyprland 0.56, and windows in 0.57
+        let w: WorkspaceRef = serde_json::from_str(r#"{"id": 5, "name": "5"}"#).unwrap();
+        assert_eq!((w.id, ws_selector(&w)), (5, "5".to_string()));
+        // a monitor's activeWorkspace in 0.57
+        let w: WorkspaceRef = serde_json::from_str(r#"{"address": "3", "type": "normal", "name": "3"}"#).unwrap();
+        assert_eq!((w.id, ws_selector(&w)), (3, "3".to_string()));
+        let w: WorkspaceRef =
+            serde_json::from_str(r#"{"address": "x", "type": "normal", "name": "hyprhole"}"#).unwrap();
+        assert_eq!((w.id, ws_selector(&w)), (0, "name:hyprhole".to_string()));
+    }
 
     #[test]
     fn gradient_to_css_color() {

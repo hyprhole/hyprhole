@@ -170,9 +170,12 @@ impl StreamMgr {
                 RTCPFeedback { typ: "nack".into(), parameter: "pli".into() },
             ],
         };
-        let mut me = MediaEngine::default();
-        me.register_codec(RTCRtpCodecParameters { rtp_codec: codec.clone(), payload_type: 96 }, RtpCodecKind::Video)?;
-        let registry = register_default_interceptors(Registry::new(), &mut me)?;
+        let engine = || -> Result<(MediaEngine, Registry)> {
+            let mut me = MediaEngine::default();
+            me.register_codec(RTCRtpCodecParameters { rtp_codec: codec.clone(), payload_type: 96 }, RtpCodecKind::Video)?;
+            let registry = register_default_interceptors(Registry::new(), &mut me)?;
+            Ok((me, registry))
+        };
         let setting = SettingEngineBuilder::new().with_include_loopback_candidate(true).build();
 
         let ssrc: u32 = rand::random();
@@ -183,7 +186,7 @@ impl StreamMgr {
             RtpCodecKind::Video,
             vec![RTCRtpEncodingParameters {
                 rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(ssrc), ..Default::default() },
-                codec,
+                codec: codec.clone(),
                 ..Default::default()
             }],
         )));
@@ -191,18 +194,31 @@ impl StreamMgr {
         let (gather_tx, mut gather_rx) = mpsc::channel::<()>(1);
         let (dc_tx, mut dc_rx) = mpsc::channel::<Arc<dyn DataChannel>>(4);
         let handler = Arc::new(Handler { id, ctx: ctx.clone(), mgr: self.clone(), gather_tx, dc_tx });
-        let mut udp: Vec<String> = vec!["127.0.0.1:0".into()];
-        udp.extend(crate::net::remote_addrs(&ctx.cfg.interfaces).into_iter().map(|(_, ip)| format!("{ip}:0")));
-        let pc = PeerConnectionBuilder::new()
-            .with_configuration(RTCConfigurationBuilder::new().build())
-            .with_media_engine(me)
-            .with_setting_engine(setting)
-            .with_interceptor_registry(registry)
-            .with_handler(handler)
-            .with_runtime(webrtc::runtime::default_runtime().context("webrtc runtime")?)
-            .with_udp_addrs(udp)
-            .build()
-            .await?;
+        // WebRTC uses UDP on the same port number as the HTTP server, so one firewall
+        // rule lets a phone on the LAN connect directly (no relay). If the port is still
+        // held, a random one still works where the network allows it.
+        let runtime = webrtc::runtime::default_runtime().context("webrtc runtime")?;
+        let build = |port: u16| -> Result<_> {
+            let (me, registry) = engine()?;
+            let mut udp: Vec<String> = vec!["127.0.0.1:0".into()];
+            udp.extend(crate::net::remote_addrs(&ctx.cfg.interfaces).into_iter().map(|(_, ip)| format!("{ip}:{port}")));
+            Ok(PeerConnectionBuilder::new()
+                .with_configuration(RTCConfigurationBuilder::new().build())
+                .with_media_engine(me)
+                .with_setting_engine(setting.clone())
+                .with_interceptor_registry(registry)
+                .with_handler(handler.clone())
+                .with_runtime(runtime.clone())
+                .with_udp_addrs(udp)
+                .build())
+        };
+        let pc = match build(ctx.cfg.port)?.await {
+            Ok(pc) => pc,
+            Err(e) => {
+                tracing::warn!("UDP port {} unavailable ({e}); using random ports", ctx.cfg.port);
+                build(0)?.await?
+            }
+        };
         let pc: Arc<dyn PeerConnection> = Arc::new(pc);
         pc.add_track(track.clone() as Arc<dyn TrackLocal>).await?;
         pc.set_remote_description(req.offer).await?;

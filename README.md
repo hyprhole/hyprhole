@@ -32,6 +32,20 @@ workspace 5.
 Then open `http://<pc-address>:7878` on the phone, tap **Pair**, and type the
 6-digit code that pops up as a desktop notification.
 
+### Firewall
+
+Video goes straight from the PC to the phone over UDP on the same port number as
+the web page (7878). With a firewall such as `ufw`, allow both from your LAN, or the
+video falls back to a slower path (Tailscale, often through a relay) or doesn't
+connect at all:
+
+```sh
+sudo ufw allow from 192.168.0.0/16 to any port 7878 comment hyprhole
+```
+
+If `tailscale status` shows the phone as `relay`, Tailscale itself can't connect
+directly; allowing its UDP port (`sudo ufw allow 41641/udp`) usually fixes that.
+
 ### HTTPS / installing as an app
 
 Browsers only let you install a PWA (home-screen app, fullscreen, offline shell)
@@ -183,7 +197,8 @@ phone (PWA) ──HTTPS──▶ axum API: pairing, windows, thumbnails, apps, S
   sends it as `Authorization: Bearer` instead). Only SHA-256 hashes are stored.
 - **Network exposure**: listens on loopback, private LAN ranges, `tailscale*` and the
   Tailscale CGNAT range 100.64/10 only (never public addresses or Docker bridges). Addresses that appear later
-  (Tailscale coming up) are picked up within 30 s. ICE uses the same addresses.
+  (Tailscale coming up) are picked up within 30 s. ICE uses the same addresses, with
+  UDP on the HTTP port number (a random port if that one is taken).
 
 ### Capture protocols (tested on Hyprland 0.56.2)
 

@@ -32,9 +32,10 @@ impl Kind {
 
 // ffmpeg flags are kept on one line with their values.
 #[rustfmt::skip]
-fn encode_args(kind: Kind, cfg: &Config) -> Vec<String> {
-    let br = format!("{}k", cfg.bitrate_kbps);
-    let buf = format!("{}k", cfg.bitrate_kbps / 2);
+fn encode_args(kind: Kind, cfg: &Config, pixels: u32) -> Vec<String> {
+    let kbps = bitrate_kbps(cfg, pixels);
+    let br = format!("{kbps}k");
+    let buf = format!("{}k", kbps / 2);
     let v: Vec<&str> = match kind {
         Kind::Nvenc => vec![
             "-vf", "format=yuv420p",
@@ -54,6 +55,12 @@ fn encode_args(kind: Kind, cfg: &Config) -> Vec<String> {
         ],
     };
     v.into_iter().map(String::from).collect()
+}
+
+/// `bitrate_kbps = 0` (the default): enough for sharp text at the phone's resolution,
+/// about 16 Mbit/s for a 3x iPhone screen.
+fn bitrate_kbps(cfg: &Config, pixels: u32) -> u32 {
+    if cfg.bitrate_kbps > 0 { cfg.bitrate_kbps } else { (pixels / 160).clamp(4000, 20000) }
 }
 
 fn pre_input_args(kind: Kind, cfg: &Config) -> Vec<String> {
@@ -77,7 +84,7 @@ pub fn pick(cfg: &Config) -> Kind {
             let mut args = vec!["-hide_banner".to_string(), "-loglevel".into(), "error".into()];
             args.extend(pre_input_args(k, cfg));
             args.extend(["-f", "lavfi", "-i", "testsrc=s=256x512:r=30", "-frames:v", "5"].map(String::from));
-            args.extend(encode_args(k, cfg));
+            args.extend(encode_args(k, cfg, 256 * 512));
             args.extend(["-f", "null", "-"].map(String::from));
             let ok = Command::new("ffmpeg")
                 .args(&args)
@@ -126,7 +133,7 @@ fn spawn_ffmpeg(kind: Kind, cfg: &Config, f: &Frame, port: u16) -> std::io::Resu
         ]
         .map(String::from),
     );
-    args.extend(encode_args(kind, cfg));
+    args.extend(encode_args(kind, cfg, f.width * f.height));
     args.extend(
         [
             "-g", "600",

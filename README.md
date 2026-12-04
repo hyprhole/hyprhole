@@ -26,8 +26,8 @@ Phone and PC talk over your LAN or Tailscale.
 Requirements: Hyprland ≥ 0.56 (Lua config), `ffmpeg`, `notify-send`. NVENC, VAAPI or
 libx264 is chosen automatically.
 
-Tested on [Omarchy](https://omarchy.org) (Arch Linux, Hyprland 0.56.2) with an
-NVIDIA GPU. Other Hyprland setups should work too. A few defaults follow Omarchy:
+Tested on [Omarchy](https://omarchy.org) 4.6 (Arch Linux, Hyprland 0.57.2; earlier also
+0.56.2) with an NVIDIA GPU. Other Hyprland setups should work too. A few defaults follow Omarchy:
 the screensaver class in `hidden_classes`, and starting launched apps above
 workspace 5.
 
@@ -86,9 +86,10 @@ keyboard like native ones. After you leave an app it's restored after
 If the phone disconnects, everything is restored after `grace_seconds`.
 
 While a window is open on the phone the desktop doesn't idle, so no screensaver or
-lock starts under you; it resumes idling as soon as you leave the app. Screensaver
-windows (`hidden_classes`, Omarchy's by default) are never listed on the phone, and
-are closed if they open on the phone monitor.
+lock starts under you; it resumes idling as soon as you leave the app. Screensavers
+drawn as overlays (Omarchy 4.6) never reach the phone, which only streams the window.
+Screensaver windows (`hidden_classes`, older Omarchy's by default) are never listed
+on the phone, and are closed if they open on the phone monitor.
 
 Windows you open on the phone go back to the workspace they came from. Apps you
 *start* from the phone go to the first empty workspace above 1–5 (the ones the
@@ -115,6 +116,25 @@ letterbox take the window's edge colours (when Window borders is off).
 The phone only ever shows windows: they are fullscreen on the phone monitor, which
 also keeps the desktop bar off it. The frame is drawn by the phone, read live from
 `general:gaps_out`, `general:border_size` and `general:col.active_border`.
+
+## Upgrading
+
+```sh
+cd hyprhole && git pull && ./install.sh
+```
+
+`install.sh` rebuilds, installs and restarts the daemon. Windows on the phone go
+back to the desktop first, and the phone reconnects by itself. Pairings, settings
+and your config are kept. The PWA picks up the new version the next time it's
+opened (to get a new home-screen icon, remove it and add it again).
+
+New defaults only apply to keys your config doesn't set. A config copied from an
+older `dist/config.example.toml` pins the old values, so compare the two after an
+upgrade. For example, an old `max_scale = 2.0` or `bitrate_kbps = 2500` keeps
+the video blurry on 3x phones.
+
+After upgrading Hyprland, check `journalctl --user -u hyprhole` for errors. If
+windows are stuck on the phone monitor, `hyprholed restore` puts them back.
 
 ## Configuration
 
@@ -206,7 +226,7 @@ phone (PWA) ──HTTPS──▶ axum API: pairing, windows, thumbnails, apps, S
   (Tailscale coming up) are picked up within 30 s. ICE uses the same addresses, with
   UDP on the HTTP port number (a random port if that one is taken).
 
-### Capture protocols (tested on Hyprland 0.56.2)
+### Capture protocols (tested on Hyprland 0.56.2 and 0.57.2)
 
 `ext_image_copy_capture_manager_v1`, `ext_output_image_capture_source_manager_v1`,
 `ext_foreign_toplevel_image_capture_source_manager_v1`, `ext_foreign_toplevel_list_v1`,

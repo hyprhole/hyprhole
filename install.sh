@@ -22,5 +22,7 @@ if command -v ufw >/dev/null 2>&1 && systemctl is-active -q ufw 2>/dev/null \
   [ "$ok" = 1 ] || echo "Couldn't change ufw. Run: sudo ufw allow from 192.168.0.0/16 to any port $port comment hyprhole" >&2
 fi
 systemctl --user daemon-reload
-systemctl --user enable --now hyprhole.service
+systemctl --user enable hyprhole.service
+# Restart, so an upgrade runs the new binary (windows on the phone go back first).
+systemctl --user restart hyprhole.service
 echo "hyprhole is running: open http://<this machine>:$port on your phone (see README for HTTPS)"

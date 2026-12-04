@@ -25,8 +25,9 @@ Requirements: Hyprland ≥ 0.56 (Lua config), `ffmpeg`, `notify-send`. NVENC, VA
 libx264 is chosen automatically.
 
 Tested on [Omarchy](https://omarchy.org) (Arch Linux, Hyprland 0.56.2) with an
-NVIDIA GPU. Other Hyprland setups should work too; the Omarchy-specific bits
-(screensaver class, workspaces 1–5 kept for the bar) are only defaults.
+NVIDIA GPU. Other Hyprland setups should work too. A few defaults follow Omarchy:
+the screensaver class in `hidden_classes`, and starting launched apps above
+workspace 5.
 
 Then open `http://<pc-address>:7878` on the phone, tap **Pair**, and type the
 6-digit code that pops up as a desktop notification.

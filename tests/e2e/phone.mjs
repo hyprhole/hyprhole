@@ -166,7 +166,11 @@ sh(`notify-send -a hyprhole-e2e -t 2500 'Hyprhole e2e test' 'Checking that notif
 await sleep(900);
 const [mon1, vid1] = [monitorGrid(), await videoGrid(page)];
 const monChange = change(mon0, mon1, topRight), vidChange = change(vid0, vid1, topRight);
-check(monChange > 8, `test notification is drawn on the phone monitor (change ${monChange.toFixed(1)})`);
+// Omarchy's Do Not Disturb keeps the toast off every monitor; then there's nothing to compare.
+let dnd = false;
+try { dnd = JSON.parse(fs.readFileSync(`${process.env.HOME}/.local/state/omarchy/notifications.json`, 'utf8')).dnd === true; } catch {}
+if (dnd) console.log(`${new Date().toISOString().slice(11, 23)} SKIP notification check: Do Not Disturb is on`);
+else check(monChange > 8, `test notification is drawn on the phone monitor (change ${monChange.toFixed(1)})`);
 check(vidChange < 4, `...but not in the phone's video (change ${vidChange.toFixed(1)})`);
 
 // --- screensavers: no idle while a window is on the phone, never adopted, never listed
@@ -295,6 +299,7 @@ if (menuWin) {
   check(!!touched, `real touch reached the app as a touch event (${touched ? touched.title : 'title unchanged'})`);
   const chrome = await page.evaluate(() => S.chrome);
   check(!!chrome && /^#[0-9a-f]{6}$/.test(chrome.top) && /^#[0-9a-f]{6}$/.test(chrome.bottom), `window edge colours reached the phone (${JSON.stringify(chrome)})`);
+  await sleep(600); // a tap right after the touch tap above can lose its synthesized click
   await page.tap('#btn-leave');
   await page.waitForSelector('#recents:not([hidden])', { timeout: 3000 });
   // Switching back to a window that doesn't repaint (an idle terminal) must still show it.

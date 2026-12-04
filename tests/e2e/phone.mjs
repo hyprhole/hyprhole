@@ -202,6 +202,15 @@ const MODE = process.env.KBD_MODE || 'button';
 // The probe is a terminal (text-input-v3): the phone keyboard opens by itself.
 const autoKbd = await until(() => page.evaluate(() => S.kbdOpen && S.ime && S.ime.purpose), 3000);
 check(autoKbd === 'text' || autoKbd === 'terminal', `terminal focus opened the phone keyboard by itself (${autoKbd})`);
+// iPhone: the keyboard can't open without a tap (the viewport never shrinks here, as
+// on an iPhone that refused): a "Tap to type" button appears, and opens it.
+await page.evaluate(() => { S.ios = true; setKeyboard(false); onIme(S.ime); });
+const pill = await until(() => page.evaluate(() => !S.kbdOpen && !$('#btn-type').hidden), 2000);
+check(pill, 'iOS: keyboard that did not come up is offered as a "Tap to type" button');
+if (pill) await page.tap('#btn-type');
+const pillTyped = await until(() => page.evaluate(() => S.kbdOpen && $('#btn-type').hidden && document.activeElement === $('#kbd')), 2000);
+check(pillTyped, 'iOS: tapping it opens the keyboard on the hidden field');
+await page.evaluate(() => { S.ios = false; });
 const kbdShut = !(await page.evaluate(() => S.kbdOpen));
 if (MODE === 'button' && kbdShut) { await page.tap('#btn-kbd'); await sleep(200); }
 if (MODE === 'button-wait' && kbdShut) { await page.tap('#btn-kbd'); await sleep(1500); }

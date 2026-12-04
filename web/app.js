@@ -20,6 +20,8 @@ const S = {
   screen: null,
   mods: 0,
   kbdOpen: false,
+  // iOS shows the keyboard only for a focus made during a tap (iPadOS reports as a Mac).
+  ios: /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1),
   retry: 0,
   lastViewport: '',
   settings: null,        // { borders, fit_keyboard, touch, frame: { gap, border, color } } (shared by all clients)
@@ -959,6 +961,11 @@ function bindKeyboard() {
       buzz(8);
     });
   }
+  // A click is a user gesture, so iOS opens the keyboard for this focus.
+  $('#btn-type').addEventListener('click', () => {
+    S.kbdAuto = true;
+    setKeyboard(true);
+  });
   // On click (not pointerdown): reading the clipboard needs a user activation.
   $('#key-paste').addEventListener('click', async () => {
     try {
@@ -986,12 +993,31 @@ function onIme(m) {
     ta.setAttribute('inputmode', INPUTMODE[m.purpose] || 'text');
     ta.setAttribute('autocapitalize', m.capitalize ? 'sentences' : 'off');
     ta.setAttribute('autocomplete', m.purpose === 'password' ? 'off' : 'on');
-    if (!S.kbdOpen) { S.kbdAuto = true; setKeyboard(true); }
-  } else if (S.kbdOpen && S.kbdAuto) setKeyboard(false);
+    if (!S.kbdOpen) { S.kbdAuto = true; setKeyboard(true); if (S.ios) checkKeyboardUp(); }
+  } else {
+    $('#btn-type').hidden = true;
+    if (S.kbdOpen && S.kbdAuto) setKeyboard(false);
+  }
+}
+
+// iOS only opens the keyboard for a focus made during a tap, and this one comes a
+// moment after it (the field was focused on the desktop). If the keyboard didn't
+// come up, offer a button: tapping it opens the keyboard for the focused field.
+function checkKeyboardUp() {
+  const vv = window.visualViewport;
+  const before = vv ? vv.height : innerHeight;
+  clearTimeout(checkKeyboardUp.t);
+  checkKeyboardUp.t = setTimeout(() => {
+    const up = (vv ? vv.height : innerHeight) < before - 120;
+    if (up || !S.kbdOpen || !S.kbdAuto || !(S.ime && S.ime.show) || S.screen !== 'appview') return;
+    setKeyboard(false);
+    $('#btn-type').hidden = false;
+  }, 700);
 }
 
 function setKeyboard(on) {
   if (!on) S.kbdAuto = false;
+  if (on || S.screen !== 'appview') $('#btn-type').hidden = true;
   S.kbdOpen = on;
   $('#keyrow').hidden = !on;
   $('#btn-kbd').classList.toggle('on', on);

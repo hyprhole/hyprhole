@@ -37,7 +37,8 @@ Then open `http://<pc-address>:7878` on the phone, tap **Pair**, and type the
 Video goes straight from the PC to the phone over UDP on the same port number as
 the web page (7878). With a firewall such as `ufw`, allow both from your LAN, or the
 video falls back to a slower path (Tailscale, often through a relay) or doesn't
-connect at all:
+connect at all. With `ufw` active, `install.sh` adds the rule for you (it asks for
+your password once); elsewhere, or by hand:
 
 ```sh
 sudo ufw allow from 192.168.0.0/16 to any port 7878 comment hyprhole

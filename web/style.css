@@ -21,7 +21,10 @@ html, body {
   margin: 0; height: 100%; background: var(--bg); color: var(--text);
   font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   overscroll-behavior: none; overflow: hidden;
+  /* An app, not a page: no text selection, magnifier or callout on long-press. */
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
+input, textarea { -webkit-user-select: text; user-select: text; }
 [hidden] { display: none !important; }
 button { font: inherit; color: inherit; }
 svg { stroke: currentColor; fill: currentColor; }

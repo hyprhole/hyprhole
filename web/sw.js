@@ -1,6 +1,6 @@
 // Offline app shell so the PWA installs and opens instantly; the API is always live.
-const CACHE = 'hyprhole-v1';
-const SHELL = ['/', '/app.js', '/style.css', '/icon.svg', '/manifest.webmanifest'];
+const CACHE = 'hyprhole-v2';
+const SHELL = ['/', '/app.js', '/style.css', '/icon.svg', '/icon-180.png', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -1,0 +1,38 @@
+# ~/.config/hyprhole/config.toml (every key is optional; these are the defaults)
+
+port = 7878
+
+# Interfaces to listen on (HTTP and WebRTC). Empty = auto: loopback, private LAN
+# ranges and tailscale0. Public addresses and container bridges are never used.
+# interfaces = ["wlan0", "tailscale0"]
+interfaces = []
+
+# HTTPS (needed for installing the PWA from a LAN address). Alternatively run
+# `tailscale serve --bg 7878` and open https://<host>.<tailnet>.ts.net instead.
+# tls_cert = "/home/me/.config/hyprhole/cert.pem"
+# tls_key  = "/home/me/.config/hyprhole/key.pem"
+
+# H.264 encoder: auto | nvenc | vaapi | x264 (auto probes in that order)
+encoder = "auto"
+vaapi_device = "/dev/dri/renderD128"
+bitrate_kbps = 6000
+max_fps = 60
+
+# Phone screen: apps lay out at the phone's CSS size, rendered at up to max_scale.
+max_scale = 2.0
+max_height_px = 1920
+# Narrower phones letterbox instead of squeezing apps below this logical width.
+min_width = 360
+
+# Seconds before windows go back to the desktop after the phone disconnects,
+# and after leaving an app for the home screen / recents.
+grace_seconds = 20
+home_restore_seconds = 5
+
+thumbnail_width = 360
+monitor_name = "HYPRHOLE-1"
+workspace_name = "hyprhole"
+
+# Window classes never offered to the phone, and closed if they open on the phone
+# monitor (screensavers that open a window on every monitor).
+# hidden_classes = ["org.omarchy.screensaver"]

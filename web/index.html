@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0b0d10">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Hyprhole</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<!-- Pairing -->
+<section id="pair" class="screen" hidden>
+  <div class="pair-card">
+    <img src="/icon.svg" alt="" class="pair-logo">
+    <h1>Hyprhole</h1>
+    <p class="muted" id="pair-host"></p>
+    <div id="pair-step1">
+      <label for="pair-name">Name this phone</label>
+      <input id="pair-name" autocomplete="off" maxlength="40" placeholder="My phone">
+      <button id="pair-start" class="primary">Pair</button>
+    </div>
+    <div id="pair-step2" hidden>
+      <label for="pair-code">Enter the code shown on your desktop</label>
+      <input id="pair-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••">
+      <button id="pair-finish" class="primary">Confirm</button>
+    </div>
+    <p id="pair-error" class="error" role="alert"></p>
+  </div>
+</section>
+
+<!-- Home: app drawer (opened from Windows) -->
+<section id="home" class="screen" hidden>
+  <header class="topbar">
+    <button id="btn-back" class="icon-btn" aria-label="Back to windows">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 5l-7 7 7 7" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <div class="title">Apps</div>
+    <span class="spacer"></span>
+  </header>
+  <div class="search-wrap"><input id="search" type="search" placeholder="Search apps" autocomplete="off" enterkeyhint="go"></div>
+  <div id="app-grid" class="app-grid"></div>
+  </section>
+
+<!-- Windows (main screen): live thumbnails of desktop windows -->
+<section id="recents" class="screen" hidden>
+  <header class="topbar">
+    <div class="host"><span id="conn-dot" class="dot"></span><span id="host-name">Hyprhole</span></div>
+    <button id="btn-apps" class="icon-btn" aria-label="Start an app">
+      <svg viewBox="0 0 24 24" width="22" height="22"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
+    </button>
+    <button id="btn-settings" class="icon-btn" aria-label="Settings">
+      <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </button>
+  </header>
+  <div id="recent-grid" class="recent-grid"></div>
+  <p id="recent-empty" class="muted center" hidden>No windows open on the desktop.</p>
+</section>
+
+<!-- Settings (opened from Windows) -->
+<section id="settings" class="screen" hidden>
+  <header class="topbar">
+    <button id="btn-settings-back" class="icon-btn" aria-label="Back to windows">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 5l-7 7 7 7" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <div class="title">Settings</div>
+    <span class="spacer"></span>
+  </header>
+  <div class="settings-list">
+    <label class="setting">
+      <span class="txt"><span class="t">Window borders</span><span class="s">Gaps and borders around apps, like on the desktop</span></span>
+      <input id="set-borders" data-setting="borders" type="checkbox" class="switch" role="switch">
+    </label>
+    <label class="setting">
+      <span class="txt"><span class="t">Fit above keyboard</span><span class="s">Shrink the app while typing so the keyboard never covers it</span></span>
+      <input id="set-fit-keyboard" data-setting="fit_keyboard" type="checkbox" class="switch" role="switch">
+    </label>
+  </div>
+</section>
+
+<!-- Fullscreen app view -->
+<section id="appview" class="screen" hidden>
+  <div id="frame" class="frame" hidden></div>
+  <video id="video" autoplay playsinline muted disablepictureinpicture></video>
+  <div id="touch" class="touch"></div>
+  <div id="app-status" class="app-status" hidden><div class="spinner"></div><span id="app-status-text">Opening…</span></div>
+  <div id="keyrow" class="keyrow" hidden>
+    <button data-key="Escape">Esc</button>
+    <button data-key="Tab">Tab</button>
+    <button data-mod="4" class="mod">Ctrl</button>
+    <button data-mod="8" class="mod">Alt</button>
+    <button data-mod="64" class="mod">Super</button>
+    <button data-key="Left">←</button>
+    <button data-key="Up">↑</button>
+    <button data-key="Down">↓</button>
+    <button data-key="Right">→</button>
+    <button data-key="Delete">Del</button>
+  </div>
+  <button id="btn-kbd" class="fab" aria-label="Keyboard">
+    <svg viewBox="0 0 24 24" width="20" height="20"><rect x="2.5" y="6" width="19" height="12" rx="2" fill="none" stroke-width="1.8"/><path d="M6 10h1M9 10h1M12 10h1M15 10h1M18 10h0.5M7 14h10" stroke-width="1.8" stroke-linecap="round"/></svg>
+  </button>
+  <button id="btn-leave" class="fab left" aria-label="Back to windows (returns the window to the PC)">
+    <svg viewBox="0 0 24 24" width="20" height="20"><path d="M15 5l-7 7 7 7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+  <textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="enter" aria-hidden="true"></textarea>
+  <div class="gesture-bar dark" data-swipe="recents"><span></span></div>
+</section>
+
+<div id="toast" class="toast" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

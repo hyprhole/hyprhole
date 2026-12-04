@@ -65,6 +65,17 @@ macro_rules! asset {
     };
 }
 
+macro_rules! png {
+    ($path:literal) => {
+        || async {
+            (
+                [(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-cache")],
+                &include_bytes!(concat!("../web/", $path))[..],
+            )
+        }
+    };
+}
+
 // ------------------------------------------------------------------ handlers
 
 async fn status(State(ctx): St, headers: HeaderMap) -> impl IntoResponse {
@@ -317,6 +328,9 @@ pub fn router(ctx: Arc<Ctx>) -> Router {
         .route("/sw.js", get(asset!("sw.js", "text/javascript; charset=utf-8")))
         .route("/manifest.webmanifest", get(asset!("manifest.webmanifest", "application/manifest+json")))
         .route("/icon.svg", get(asset!("icon.svg", "image/svg+xml")))
+        // iOS ignores SVG home-screen icons.
+        .route("/icon-180.png", get(png!("icon-180.png")))
+        .route("/icon-512.png", get(png!("icon-512.png")))
         .route("/api/status", get(status))
         .route("/api/pair/start", post(pair_start))
         .route("/api/pair/finish", post(pair_finish))

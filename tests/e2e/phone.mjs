@@ -75,6 +75,12 @@ await page.emulate({
   viewport: { width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
   userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36',
 });
+// Android: the keyboard the app opens through the VirtualKeyboard API comes up
+// (faked like the fit_keyboard check: the visual viewport shrinks to 500px).
+await page.evaluateOnNewDocument(() => {
+  navigator.virtualKeyboard.show = () => Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => 500 });
+  navigator.virtualKeyboard.hide = () => { delete visualViewport.height; };
+});
 await page.setCookie({ name: 'hyprhole_token', value: 'test-token-for-local-e2e-only', url: BASE });
 await page.goto(BASE, { waitUntil: 'networkidle2' });
 
@@ -212,13 +218,13 @@ const autoKbd = await until(() => page.evaluate(() => S.kbdOpen && S.ime && S.im
 check(autoKbd === 'text' || autoKbd === 'terminal', `terminal focus opened the phone keyboard by itself (${autoKbd})`);
 // iPhone: the keyboard can't open without a tap (the viewport never shrinks here, as
 // on an iPhone that refused): a "Tap to type" button appears, and opens it.
-await page.evaluate(() => { S.ios = true; setKeyboard(false); onIme(S.ime); });
+await page.evaluate(() => { S.ios = true; navigator.virtualKeyboard.show = () => {}; setKeyboard(false); onIme(S.ime); });
 const pill = await until(() => page.evaluate(() => !S.kbdOpen && !$('#btn-type').hidden), 2000);
 check(pill, 'iOS: keyboard that did not come up is offered as a "Tap to type" button');
 if (pill) await page.tap('#btn-type');
 const pillTyped = await until(() => page.evaluate(() => S.kbdOpen && $('#btn-type').hidden && document.activeElement === $('#kbd')), 2000);
 check(pillTyped, 'iOS: tapping it opens the keyboard on the hidden field');
-await page.evaluate(() => { S.ios = false; });
+await page.evaluate(() => { S.ios = false; }); // the fake keyboard stays off: later video checks need the full height
 const kbdShut = !(await page.evaluate(() => S.kbdOpen));
 if (MODE === 'button' && kbdShut) { await page.tap('#btn-kbd'); await sleep(200); }
 if (MODE === 'button-wait' && kbdShut) { await page.tap('#btn-kbd'); await sleep(1500); }
@@ -316,7 +322,7 @@ if (menuWin) {
   const vm = change(v0, m0, belowTop);
   check(vm < 12, `video shows the window the phone opened (vs monitor ${vm.toFixed(1)})`);
   // The page's email field has focus: the phone gets an email keyboard on its own.
-  const ime = await until(() => page.evaluate(() => S.ime && S.ime.show && S.kbdOpen && S.ime), 3000);
+  const ime = await until(() => page.evaluate(() => S.ime && S.ime.show && $('#kbd').getAttribute('inputmode') === 'email' && S.ime), 3000);
   check(!!ime && ime.purpose === 'email', `focused text field opened the phone keyboard (${JSON.stringify(ime)})`);
   await page.evaluate(() => send({ t: 'key', name: 'F10', mods: 1 }));
   await sleep(1500);

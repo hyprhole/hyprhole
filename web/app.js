@@ -832,6 +832,9 @@ function bindTouch() {
 
   const end = (e) => {
     e.preventDefault();
+    // iOS opens the keyboard only for a focus made during a tap. Once the app has a
+    // text field focused, the next tap is that tap.
+    if (S.ios && S.ime && S.ime.show && !S.kbdOpen && e.touches.length === 0) { S.kbdAuto = true; setKeyboard(true); }
     if (!g || e.touches.length > 0) return;
     clearTimeout(g.long);
     if (g.mode === 'pending') {
@@ -993,14 +996,24 @@ function onIme(m) {
     ta.setAttribute('inputmode', INPUTMODE[m.purpose] || 'text');
     ta.setAttribute('autocapitalize', m.capitalize ? 'sentences' : 'off');
     ta.setAttribute('autocomplete', m.purpose === 'password' ? 'off' : 'on');
-    if (!S.kbdOpen) { S.kbdAuto = true; setKeyboard(true); if (S.ios) checkKeyboardUp(); }
+    if (!S.kbdOpen) { S.kbdAuto = true; checkKeyboardUp(); setKeyboard(true); showOsKeyboard(); }
   } else {
     $('#btn-type').hidden = true;
     if (S.kbdOpen && S.kbdAuto) setKeyboard(false);
   }
 }
 
-// iOS only opens the keyboard for a focus made during a tap, and this one comes a
+// Chrome on Android opens the keyboard only for a focus made during the tap itself,
+// and this one comes a moment after it. The VirtualKeyboard API still accepts the
+// tap's activation, but only for an element whose policy is manual.
+function showOsKeyboard() {
+  const vk = navigator.virtualKeyboard;
+  if (!vk) return;
+  $('#kbd').setAttribute('virtualkeyboardpolicy', 'manual');
+  vk.show();
+}
+
+// Phones only open the keyboard for a focus made during a tap, and this one comes a
 // moment after it (the field was focused on the desktop). If the keyboard didn't
 // come up, offer a button: tapping it opens the keyboard for the focused field.
 function checkKeyboardUp() {
@@ -1022,7 +1035,11 @@ function setKeyboard(on) {
   $('#keyrow').hidden = !on;
   $('#btn-kbd').classList.toggle('on', on);
   const ta = $('#kbd');
-  if (on) { resetKbd(); ta.focus(); } else { ta.blur(); clearMods(); }
+  if (on) { resetKbd(); ta.focus(); } else {
+    // A manual-policy keyboard doesn't close on blur.
+    if (ta.hasAttribute('virtualkeyboardpolicy')) { ta.removeAttribute('virtualkeyboardpolicy'); navigator.virtualKeyboard.hide(); }
+    ta.blur(); clearMods();
+  }
   onViewportChange();
 }
 

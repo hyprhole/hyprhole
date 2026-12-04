@@ -1,0 +1,222 @@
+# Hyprhole
+
+Open your Hyprland desktop's windows on your phone as fullscreen, phone-sized apps,
+or launch new ones from an app drawer. The window really moves to a portrait
+headless monitor at your phone's resolution, so it reflows to a phone layout, and
+only that window (with its menus and popups) is streamed: never the desktop bar,
+notifications or OSDs. When you leave the app, the window goes back where it came from.
+
+- **Daemon** (`hyprholed`, Rust): Hyprland IPC, Wayland capture and virtual input,
+  H.264 encoding, WebRTC, pairing.
+- **Phone client**: a PWA served by the daemon, with an app drawer, recents (live
+  thumbnails), and a fullscreen app view. A native Android/iOS app with the same
+  features lives in [hyprhole-app](https://github.com/hyprhole/hyprhole-app).
+  Both clients share the same settings, stored on the desktop.
+
+Phone and PC talk over your LAN or Tailscale.
+
+## Install
+
+```sh
+./install.sh          # builds, installs ~/.local/bin/hyprholed, enables hyprhole.service
+```
+
+Requirements: Hyprland ≥ 0.56 (Lua config), `ffmpeg`, `notify-send`. NVENC, VAAPI or
+libx264 is chosen automatically.
+
+Then open `http://<pc-address>:7878` on the phone, tap **Pair**, and type the
+6-digit code that pops up as a desktop notification.
+
+### HTTPS / installing as an app
+
+Browsers only let you install a PWA (home-screen app, fullscreen, offline shell)
+from a secure origin. The easiest option:
+
+```sh
+tailscale serve --bg 7878     # → https://<host>.<tailnet>.ts.net
+```
+
+Video still flows directly over WebRTC; `serve` only proxies the page and API.
+Alternatively set `tls_cert`/`tls_key` in the config (for example from `tailscale cert`).
+Plain HTTP works in the browser without installing.
+
+## Using it
+
+| Where | Gesture | Does |
+|---|---|---|
+| Windows (start screen) | grid button, top right | app drawer, to start an app |
+| Windows (start screen) | gear button, top right | settings |
+| Anywhere | swipe up on the bottom bar | Windows |
+| Anywhere | back gesture / swipe in from the left edge | back to Windows |
+| App view | tap | left click |
+| App view | long-press | right click |
+| App view | drag | scroll (kinetic, under your finger) |
+| App view | ⌨ button | phone keyboard plus Esc/Tab/Ctrl/Alt/Super/arrows row |
+| Windows | tap a card | open that window on the phone |
+| App view | ‹ button, bottom left | back to Windows, and the window goes back to the PC at once |
+
+The keyboard and screen rotation resize the phone monitor, so apps reflow above the
+keyboard like native ones. After you leave an app it's restored after
+`home_restore_seconds`, so quickly switching back doesn't reflow it twice.
+If the phone disconnects, everything is restored after `grace_seconds`.
+
+While a window is open on the phone the desktop doesn't idle, so no screensaver or
+lock starts under you; it resumes idling as soon as you leave the app. Screensaver
+windows (`hidden_classes`, Omarchy's by default) are never listed on the phone, and
+are closed if they open on the phone monitor.
+
+Windows you open on the phone go back to the workspace they came from. Apps you
+*start* from the phone go to the first empty workspace above 1–5 (the ones the
+Omarchy bar always shows), and keep going there afterwards.
+
+### Settings
+
+The gear on the Windows screen opens the settings. They are stored on the desktop
+(`~/.local/state/hyprhole/session.json`), so the PWA and the Android/iOS app always
+show the same thing.
+
+| Setting | Default | Does |
+|---|---|---|
+| Window borders | on | draws your Hyprland outer gap and active border colour around the window on the phone |
+| Fit above keyboard | on | shrinks the window to the space the on-screen keyboard leaves, so you see what you type |
+
+The phone only ever shows windows: they are fullscreen on the phone monitor, which
+also keeps the desktop bar off it. The frame is drawn by the phone, read live from
+`general:gaps_out`, `general:border_size` and `general:col.active_border`.
+
+## Configuration
+
+`~/.config/hyprhole/config.toml`: see [`dist/config.example.toml`](dist/config.example.toml).
+Every key is optional.
+
+```sh
+hyprholed devices         # list paired phones
+hyprholed revoke <ID>     # unpair one
+hyprholed restore         # put back anything left on the phone monitor (manual recovery)
+journalctl --user -u hyprhole -f
+```
+
+## How it works
+
+```
+phone (PWA) ──HTTPS──▶ axum API: pairing, windows, thumbnails, apps, SSE events, signaling
+     ▲                                     │
+     └──── WebRTC: H.264 video + data channel (control / input) ◀── ffmpeg ◀── capture
+```
+
+- **Windows**: `.socket.sock` requests (`j/clients`, `eval`, `dispatch`) and
+  `.socket2.sock` events (open/close/title/move), debounced into a live list sent
+  over SSE.
+- **Phone monitor**: `output create headless HYPRHOLE-1`, plus Lua rules through
+  `hyprctl eval`: `hl.monitor{mode, scale, position = -20000x0}` (disjoint, so the
+  physical mouse can't wander onto it) and a workspace rule binding
+  `name:hyprhole` to it with no gaps or borders. The workspace rule is kept in a Lua
+  global so it can be disabled on teardown; both are re-applied on `configreloaded`.
+- **Fullscreen**: `hl.dsp.window.fullscreen_state{internal = 2, client = 0}`, so the
+  app isn't told (no app-side fullscreen mode or "press Esc" banner). After every
+  monitor resize (keyboard, rotation) it is left and re-entered, because Hyprland
+  otherwise draws top-layer surfaces such as the desktop bar over it again.
+- **Move in / out**: `hl.dsp.window.move/fullscreen_state/focus/float/resize` with
+  `window = "address:…"`. The origin (workspace, floating geometry, fullscreen mode,
+  previously focused window) is written to `~/.local/state/hyprhole/session.json`
+  **before** the move. On restart after a crash, `recover()` restores everything
+  and removes a stale monitor.
+- **Capture**: `ext-image-copy-capture-v1` with shm buffers. Toplevel sources
+  (`ext-foreign-toplevel-image-capture-source`) give thumbnails, including windows
+  on hidden workspaces, mapped to Hyprland addresses via
+  `hyprland-toplevel-mapping-v1`. The stream uses the same kind of source for the
+  window shown on the phone (damage-driven, popups included, cursor painted), and
+  switches source when the phone switches windows, so layer surfaces that shells put
+  on every output (bar, notifications, OSDs) never reach the phone. Windows on the
+  phone workspace aren't animated, so the stream doesn't follow intermediate sizes.
+  With no window shown, the phone monitor itself is the source.
+- **Encoding**: ffmpeg child process. Raw frames go in with wall-clock timestamps,
+  and baseline H.264 RTP comes out on loopback (NVENC `p1/ull`, VAAPI, or x264
+  `ultrafast/zerolatency`), keyframes every 2 s, the last frame resent each second
+  when idle. RTP is forwarded into a webrtc-rs track (SSRC and payload type rewritten
+  to the negotiated values; sequence numbers and timestamps kept continuous when the
+  encoder restarts at a new size).
+- **Input**: `zwlr_virtual_pointer_v1` bound to the phone output (absolute motion,
+  buttons, finger-source axis with `axis_stop`) and `zwp_virtual_keyboard_v1`.
+  - Text uses a US layout on the printable physical keycodes, and special keys use
+    their real evdev codes. IMEs (fcitx5 holds the keyboard grab on Omarchy) treat
+    keycodes semantically.
+  - Non-US characters briefly take over the least recently used printable key. A
+    keymap change creates a new virtual keyboard, because in-place updates aren't
+    propagated through the IME.
+  - Keys are paced (a few ms apart) and never sent while the monitor is resizing.
+- **Auth**: 6-digit pairing code (2 min TTL, 5 attempts, shown only on the desktop)
+  → 256-bit device token in an `HttpOnly; SameSite=Strict` cookie (the native app
+  sends it as `Authorization: Bearer` instead). Only SHA-256 hashes are stored.
+- **Network exposure**: listens on loopback, private LAN ranges, `tailscale*` and the
+  Tailscale CGNAT range 100.64/10 only (never public addresses or Docker bridges). Addresses that appear later
+  (Tailscale coming up) are picked up within 30 s. ICE uses the same addresses.
+
+### Capture protocols (tested on Hyprland 0.56.2)
+
+`ext_image_copy_capture_manager_v1`, `ext_output_image_capture_source_manager_v1`,
+`ext_foreign_toplevel_image_capture_source_manager_v1`, `ext_foreign_toplevel_list_v1`,
+`hyprland_toplevel_export_manager_v1` (v2), `hyprland_toplevel_mapping_manager_v1`,
+`zwlr_screencopy_manager_v1`, `zwlr_virtual_pointer_manager_v1` (v2),
+`zwp_virtual_keyboard_manager_v1`. Hyprhole uses the `ext-*` protocols plus
+Hyprland's mapping protocol.
+
+## Tests
+
+```sh
+cargo test                      # pairing, geometry, keymap, SDP, Exec/class hints, RTP continuity
+tests/e2e/run.sh                # headless Chromium as a phone against the live session
+tests/e2e/run.sh crash          # SIGKILL mid-session, restart, verify restore
+```
+
+The e2e run uses an isolated daemon on `127.0.0.1:7979` with throwaway state and
+its own monitor and workspace names, so it never disturbs a phone using the real
+daemon. It briefly creates a headless monitor and some test windows, then cleans up.
+It checks:
+
+- pairing gate, app drawer, settings screen and top-bar order
+- WebRTC connect and decoded H.264 frames
+- move-in fullscreen, the window-border frame, and toggling it live
+- fit above keyboard (keyboard faked by shrinking the visual viewport)
+- no idling while a window is on the phone; a screensaver window is never listed,
+  and is closed instead of adopted when it opens on the phone monitor
+- after switching windows (including to an idle terminal) the video shows the new one
+- a notification is drawn on the phone monitor but not in the phone's video, and a
+  Chromium context menu is (this briefly shows a "Hyprhole e2e test" notification
+  on your desktop too)
+- virtual pointer, and typed text (mixed case, symbols, `åäö`, `✓`, backspace)
+- every key-row key visible and tappable with an iPhone safe area, and the arrows
+  arriving in the window
+- restore on home
+- launch + adopt, and launched apps going to a workspace above 5
+- monitor resize on viewport change, with video still decoding afterwards
+- teardown after the disconnect grace period
+
+## Known limitations
+
+- **Cursor**: while a phone app is open, the desktop cursor lives on the phone
+  monitor (that's where virtual clicks land). Using the physical mouse at the same
+  time is awkward.
+- **No drag-to-select**: drag means scroll. There's no click-and-drag gesture yet.
+- **Keyframes**: PLI isn't forwarded to the encoder, so a keyframe lost on the
+  network recovers at the next periodic one (≤ 2 s).
+- **CPU copies**: capture uses shm (CPU copies). Fine at phone resolutions; dmabuf
+  would cut CPU further.
+- **Single-instance apps**: these sometimes open their window outside the launch
+  rule. Hyprhole adopts a matching window that opens within 15 s.
+- **Not in the MVP**: audio, clipboard, file transfer, multiple phones.
+
+## Security
+
+- Only paired phones can use the API; pairing needs the code shown on the desktop.
+  Revoke a phone with `hyprholed revoke <ID>`.
+- A paired phone controls your desktop (pointer, keyboard, launching apps). Pair
+  only devices you own, and keep the daemon on your LAN or tailnet: it refuses to
+  listen on public addresses.
+- Please report vulnerabilities privately through GitHub's
+  [security advisories](https://github.com/hyprhole/hyprhole/security/advisories/new)
+  rather than in a public issue.
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,16 @@
+[Unit]
+Description=Hyprhole: desktop windows as phone apps
+Documentation=file://%h/Work/hyprhole/README.md
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/hyprholed
+# Windows are always restored on stop (SIGTERM); a crash is recovered on next start.
+Restart=on-failure
+RestartSec=2
+Environment=RUST_LOG=info,webrtc=warn,rtc=warn
+
+[Install]
+WantedBy=graphical-session.target

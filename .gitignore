@@ -1,0 +1,6 @@
+target/
+tests/e2e/node_modules/
+
+# Local AI-assistant files
+.claude/
+CLAUDE.md

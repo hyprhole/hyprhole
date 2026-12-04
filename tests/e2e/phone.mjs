@@ -320,8 +320,10 @@ if (menuWin) {
   check(!!ime && ime.purpose === 'email', `focused text field opened the phone keyboard (${JSON.stringify(ime)})`);
   await page.evaluate(() => send({ t: 'key', name: 'F10', mods: 1 }));
   await sleep(1500);
-  const [m1, v1] = [monitorGrid(), await videoGrid(page)];
-  const mc = change(m0, m1), vc = change(v0, v1);
+  let [m1, v1] = [monitorGrid(), await videoGrid(page)];
+  let mc = change(m0, m1), vc = change(v0, v1);
+  // The menu can take a few frames to reach the video (window capture, encode, decode).
+  for (let t = 0; vc <= 8 && t < 10; t++) { await sleep(300); v1 = await videoGrid(page); vc = change(v0, v1); }
   check(mc > 8, `context menu opened on the phone monitor (change ${mc.toFixed(1)})`);
   check(vc > 8, `...and is in the phone's video (change ${vc.toFixed(1)})`);
   await page.evaluate(() => send({ t: 'key', name: 'Escape', mods: 0 }));

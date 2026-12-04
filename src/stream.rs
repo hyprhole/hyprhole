@@ -4,7 +4,8 @@
 use crate::Ctx;
 use crate::encoder::Encoder;
 use crate::phone::{Geometry, PhoneEvent};
-use crate::wl::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, FrameSlot, InputEv};
+use crate::touch::Phase;
+use crate::wl::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, Chrome, FrameSlot, InputEv};
 use anyhow::{Context, Result};
 use bytes::BytesMut;
 use rtc::interceptor::Registry;
@@ -37,9 +38,15 @@ pub struct Viewport {
     pub h: f64,
     #[serde(default = "one")]
     pub dpr: f64,
+    /// The phone's display refresh rate; older clients don't send it.
+    #[serde(default = "sixty")]
+    pub hz: f64,
 }
 fn one() -> f64 {
     1.0
+}
+fn sixty() -> f64 {
+    60.0
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,6 +70,10 @@ enum Ctl {
     Up { x: f64, y: f64 },
     Scroll { dx: f64, dy: f64 },
     ScrollEnd,
+    Touch { id: u32, phase: String, x: f64, y: f64 },
+    Cursor { show: bool },
+    Paste { text: String },
+    Clipboard { text: String },
     Text { s: String },
     Key { name: String, mods: Option<u32> },
     Ping { ts: f64 },
@@ -97,6 +108,8 @@ impl StreamMgr {
             }
             ctx.wl.stream_stop();
             ctx.wl.input_unbind();
+            ctx.touch.stop();
+            crate::ime::resume().await;
             let _ = s.pc.close().await;
             if let Some(enc) = s.encoder.take() {
                 let _ = tokio::task::spawn_blocking(move || drop(enc)).await;
@@ -139,7 +152,8 @@ impl StreamMgr {
     }
 
     pub async fn offer(self: &Arc<Self>, ctx: &Arc<Ctx>, req: Offer) -> Result<RTCSessionDescription> {
-        let geom = Geometry::for_viewport(&ctx.cfg, req.viewport.w, req.viewport.h, req.viewport.dpr);
+        let v = req.viewport;
+        let geom = Geometry::for_viewport(&ctx.cfg, v.w, v.h, v.dpr, v.hz);
         ctx.phone.ensure_monitor(geom).await.context("setting up headless monitor")?;
         self.cancel_grace().await;
         self.stop_current(ctx).await;
@@ -210,8 +224,11 @@ impl StreamMgr {
         let slot = Arc::new(FrameSlot::default());
         let encoder = Encoder::start(ctx.cfg.clone(), slot.clone(), port);
         // The phone gets the window it shows, never the rest of the monitor.
-        ctx.wl.stream_start(ctx.phone.monitor_name(), ctx.phone.active().await, slot, ctx.cfg.max_fps);
+        ctx.wl.stream_start(ctx.phone.monitor_name(), ctx.phone.active().await, slot, geom.hz);
+        crate::ime::pause(&ctx.cfg.input_method_service).await;
         ctx.wl.input_bind(ctx.phone.monitor_name());
+        ctx.touch.start();
+        let clipboard = crate::clip::watch(ctx.clone());
         let follow = {
             let ctx = ctx.clone();
             let mut events = ctx.phone.events.subscribe();
@@ -255,10 +272,29 @@ impl StreamMgr {
         });
 
         *self.current.lock().await =
-            Some(Session { id, pc, encoder: Some(encoder), tasks: vec![fwd, dc_task, follow] });
+            Some(Session { id, pc, encoder: Some(encoder), tasks: vec![fwd, dc_task, follow, clipboard] });
         tracing::info!("session {id} negotiated ({}x{})", geom.px_w, geom.px_h);
         Ok(local)
     }
+}
+
+/// `ime` message for the phone: open its keyboard only for a text field in the window
+/// shown on the phone (the desktop user may be typing in another one).
+async fn ime_json(ctx: &Arc<Ctx>, st: crate::wl::Ime) -> serde_json::Value {
+    let on_phone = st.active && {
+        let active = ctx.phone.active().await;
+        let focused = ctx.hypr.active_window().await.ok().flatten().map(|c| c.address);
+        active.is_some() && active.map(|a| crate::hypr::norm_addr(&a)) == focused.map(|a| crate::hypr::norm_addr(&a))
+    };
+    let mut j = serde_json::json!({ "t": "ime", "show": on_phone });
+    if on_phone {
+        j["purpose"] = crate::ime::purpose_name(st.purpose).into();
+        // zwp_text_input_v3 hints: spellcheck 2, auto_capitalization 4, multiline 512.
+        j["autocorrect"] = (st.hint & 2 != 0).into();
+        j["capitalize"] = (st.hint & 4 != 0).into();
+        j["multiline"] = (st.hint & 512 != 0).into();
+    }
+    j
 }
 
 /// Payload type the answer assigned to H.264 (packetization-mode=1).
@@ -349,6 +385,8 @@ async fn send_json(dc: &Arc<dyn DataChannel>, v: &impl serde::Serialize) {
 
 async fn run_data_channel(ctx: Arc<Ctx>, dc: Arc<dyn DataChannel>) {
     let mut events = ctx.phone.events.subscribe();
+    let mut chrome = ctx.wl.chrome();
+    let mut ime = ctx.wl.ime();
     let dc_out = dc.clone();
     let ctx_out = ctx.clone();
     let out = tokio::spawn(async move {
@@ -370,11 +408,37 @@ async fn run_data_channel(ctx: Arc<Ctx>, dc: Arc<dyn DataChannel>) {
             },
         )
         .await;
+        let chrome_json = |c: Option<Chrome>| {
+            let hex = |c: [u8; 3]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+            c.map(|c| serde_json::json!({ "t": "chrome", "top": hex(c.top), "bottom": hex(c.bottom) }))
+        };
+        let first = *chrome.borrow_and_update(); // the watch guard must not live across an await
+        if let Some(j) = chrome_json(first) {
+            send_json(&dc_out, &j).await;
+        }
         loop {
-            match events.recv().await {
-                Ok(ev) => send_json(&dc_out, &ev).await,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => break,
+            tokio::select! {
+                ev = events.recv() => match ev {
+                    Ok(ev) => send_json(&dc_out, &ev).await,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                },
+                r = ime.changed() => {
+                    if r.is_err() {
+                        break;
+                    }
+                    let st = *ime.borrow_and_update();
+                    send_json(&dc_out, &ime_json(&ctx_out, st).await).await;
+                }
+                r = chrome.changed() => {
+                    if r.is_err() {
+                        break;
+                    }
+                    let c = *chrome.borrow_and_update();
+                    if let Some(j) = chrome_json(c) {
+                        send_json(&dc_out, &j).await;
+                    }
+                }
             }
         }
     });
@@ -412,8 +476,10 @@ async fn handle_ctl(ctx: &Arc<Ctx>, dc: &Arc<dyn DataChannel>, ctl: Ctl) -> Resu
         Ctl::Home => ctx.phone.home().await,
         Ctl::Close { addr } => ctx.phone.close(addr.as_deref()).await,
         Ctl::Viewport { w, h, dpr } => {
-            let g = Geometry::for_viewport(&ctx.cfg, w, h, dpr.unwrap_or(1.0));
-            if ctx.phone.geometry().await != Some(g) {
+            let cur = ctx.phone.geometry().await;
+            let hz = cur.map(|g| g.hz as f64).unwrap_or(60.0);
+            let g = Geometry::for_viewport(&ctx.cfg, w, h, dpr.unwrap_or(1.0), hz);
+            if cur != Some(g) {
                 // Keys sent while the monitor reconfigures get lost; queue them until it settles.
                 wl.input_hold(Duration::from_secs(3));
                 let r = ctx.phone.ensure_monitor(g).await;
@@ -447,6 +513,29 @@ async fn handle_ctl(ctx: &Arc<Ctx>, dc: &Arc<dyn DataChannel>, ctl: Ctl) -> Resu
             wl.input(InputEv::Axis { dx: dx * w, dy: dy * h });
         }
         Ctl::ScrollEnd => wl.input(InputEv::AxisStop),
+        Ctl::Touch { id, phase, x, y } => {
+            let phase = match phase.as_str() {
+                "down" => Phase::Down,
+                "move" => Phase::Move,
+                "up" => Phase::Up,
+                _ => {
+                    ctx.touch.cancel();
+                    return Ok(());
+                }
+            };
+            if ctx.touch.available() {
+                ctx.touch.finger(id, phase, x, y);
+            } else if id == 0 {
+                // No uinput: the first finger drives the pointer instead.
+                wl.input(InputEv::Motion { x, y });
+                if phase != Phase::Move {
+                    wl.input(InputEv::Button { button: BTN_LEFT, pressed: phase == Phase::Down });
+                }
+            }
+        }
+        Ctl::Cursor { show } => wl.stream_cursor(show),
+        Ctl::Paste { text } => crate::clip::paste(ctx, &text).await?,
+        Ctl::Clipboard { text } => crate::clip::set(&text).await?,
         Ctl::Text { s } => wl.input(InputEv::Text(s)),
         Ctl::Key { name, mods } => {
             if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {

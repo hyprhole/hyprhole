@@ -53,11 +53,14 @@ Plain HTTP works in the browser without installing.
 | Windows (start screen) | gear button, top right | settings |
 | Anywhere | swipe up on the bottom bar | Windows |
 | Anywhere | back gesture / swipe in from the left edge | back to Windows |
-| App view | tap | left click |
-| App view | long-press | right click |
-| App view | drag | scroll (kinetic, under your finger) |
-| App view | ⌨ button | phone keyboard plus Esc/Tab/Ctrl/Alt/Super/arrows row |
-| Windows | tap a card | open that window on the phone |
+| App view | touch (Real touch on) | goes straight to the app: it scrolls, pinch-zooms, selects and long-presses by itself |
+| App view | tap (Real touch off) | left click |
+| App view | long-press (Real touch off) | right click |
+| App view | drag (Real touch off) | scroll (kinetic, under your finger) |
+| App view | mouse plugged into the phone | the desktop pointer shows in the video; it hides again on your next touch |
+| App view | ⌨ button | phone keyboard plus Esc/Tab/Ctrl/Alt/Super/arrows/Paste row |
+| App view | Paste key | pastes the phone's clipboard into the app |
+| Windows | tap a card | open that window on the phone (it zooms up from its card) |
 | App view | ‹ button, bottom left | back to Windows, and the window goes back to the PC at once |
 
 The keyboard and screen rotation resize the phone monitor, so apps reflow above the
@@ -84,6 +87,13 @@ show the same thing.
 |---|---|---|
 | Window borders | on | draws your Hyprland outer gap and active border colour around the window on the phone |
 | Fit above keyboard | on | shrinks the window to the space the on-screen keyboard leaves, so you see what you type |
+| Real touch | on | sends your fingers to the app as a touchscreen; off: tap clicks, long-press right-clicks, drag scrolls |
+| Desktop notifications | off | per phone (PWA): asks permission to show the desktop's notifications; tapping one opens its window |
+
+Text you copy on the desktop while a window is open on the phone lands in the phone's
+clipboard. In the installed PWA, *Share → Hyprhole* sends files to `~/Downloads` and
+pastes text or links into the open window. While a window is open, the status bar and
+letterbox take the window's edge colours (when Window borders is off).
 
 The phone only ever shows windows: they are fullscreen on the phone monitor, which
 also keeps the desktop bar off it. The frame is drawn by the phone, read live from
@@ -150,6 +160,24 @@ phone (PWA) ──HTTPS──▶ axum API: pairing, windows, thumbnails, apps, S
     keymap change creates a new virtual keyboard, because in-place updates aren't
     propagated through the IME.
   - Keys are paced (a few ms apart) and never sent while the monitor is resizing.
+- **Touch**: a uinput multi-touch screen (`hyprhole-touch`, protocol B, 10 slots)
+  exists while a phone is connected and is bound to the phone monitor with
+  `hl.device{ name, output }`. Without `/dev/uinput` access the first finger drives the
+  virtual pointer instead. The pointer is painted into the video only while the phone
+  reports a mouse (`cursor` message).
+- **Bars**: the dominant colours of the window's top and bottom rows go to the phone
+  (`chrome`, at most 4/s) so it can match its status and navigation bars.
+- **Refresh rate**: the phone sends its display rate (`hz`); the phone monitor runs at
+  that rate and capture is capped to it, up to `max_fps` (default 120).
+- **Clipboard**: `wl-paste --watch` while a phone is connected; text copied on the
+  desktop goes to the phone only while a window is open on it, and never when a password
+  manager marks it secret (`x-kde-passwordManagerHint`). `paste` from the phone sets the
+  desktop clipboard with `wl-copy` and sends Ctrl+V (Ctrl+Shift+V in terminals).
+- **Notifications**: a D-Bus monitor on `org.freedesktop.Notifications.Notify` (the
+  notification daemon is untouched) forwards them to connected phones, with the sender's
+  window found by pid or class. Hyprhole's own (pairing codes) are never forwarded.
+- **Files**: `POST /api/upload?name=` (native app) and the PWA share target `POST /share`
+  save to `~/Downloads` under a sanitised, non-clobbering name, and notify the desktop.
 - **Auth**: 6-digit pairing code (2 min TTL, 5 attempts, shown only on the desktop)
   → 256-bit device token in an `HttpOnly; SameSite=Strict` cookie (the native app
   sends it as `Authorization: Bearer` instead). Only SHA-256 hashes are stored.
@@ -169,7 +197,8 @@ Hyprland's mapping protocol.
 ## Tests
 
 ```sh
-cargo test                      # pairing, geometry, keymap, SDP, Exec/class hints, RTP continuity
+cargo test                      # pairing, geometry, keymap, SDP, Exec/class hints, RTP continuity,
+                                # touch slots, edge colours, share names, paste keys
 tests/e2e/run.sh                # headless Chromium as a phone against the live session
 tests/e2e/run.sh crash          # SIGKILL mid-session, restart, verify restore
 ```
@@ -189,6 +218,8 @@ It checks:
 - a notification is drawn on the phone monitor but not in the phone's video, and a
   Chromium context menu is (this briefly shows a "Hyprhole e2e test" notification
   on your desktop too)
+- the virtual touchscreen exists; with Real touch off a tap moves the virtual pointer,
+  with it on a tap arrives in Chromium as a `touchstart`; window edge colours arrive
 - virtual pointer, and typed text (mixed case, symbols, `åäö`, `✓`, backspace)
 - every key-row key visible and tappable with an iPhone safe area, and the arrows
   arriving in the window
@@ -202,14 +233,21 @@ It checks:
 - **Cursor**: while a phone app is open, the desktop cursor lives on the phone
   monitor (that's where virtual clicks land). Using the physical mouse at the same
   time is awkward.
-- **No drag-to-select**: drag means scroll. There's no click-and-drag gesture yet.
+- **No drag-to-select with Real touch off**: drag means scroll then. With Real touch
+  on, apps that handle touch (GTK4, Qt, Chromium, Firefox, Electron) select by
+  themselves; apps without touch support (most terminals) see little or nothing.
+- **Keyboard doesn't open by itself**: tap ⌨. Auto-show needs the app to report text
+  fields (text-input-v3), which Chromium only does with `--enable-wayland-ime`, and an
+  input method slot that fcitx5 holds on Omarchy.
+- **Sharing (PWA)**: `/share` needs the pairing cookie, which the browser may not send
+  for a share that starts outside the page; then it answers 401.
 - **Keyframes**: PLI isn't forwarded to the encoder, so a keyframe lost on the
   network recovers at the next periodic one (≤ 2 s).
 - **CPU copies**: capture uses shm (CPU copies). Fine at phone resolutions; dmabuf
   would cut CPU further.
 - **Single-instance apps**: these sometimes open their window outside the launch
   rule. Hyprhole adopts a matching window that opens within 15 s.
-- **Not in the MVP**: audio, clipboard, file transfer, multiple phones.
+- **Not in the MVP**: audio, files from the desktop to the phone, multiple phones.
 
 ## Security
 

@@ -84,12 +84,14 @@ await page.click('#btn-settings');
 await page.waitForSelector('#settings:not([hidden]) #set-borders:not([disabled])', { timeout: 5000 });
 check(await page.$eval('#set-borders', (b) => b.checked), 'settings: window borders on by default');
 check(await page.$eval('#set-fit-keyboard', (b) => b.checked), 'settings: fit above keyboard on by default');
-const order = await page.$$eval('#recents .topbar button', (bs) => bs.map((b) => b.id));
-check(order.join() === 'btn-apps,btn-settings', `top bar: apps then settings (${order})`);
 await page.screenshot({ path: `${SP}/e2e-settings.png` });
 await page.click('#btn-settings-back');
 await page.waitForSelector('#recents:not([hidden])', { timeout: 3000 });
 
+const order = await page.$$eval('#recents .topbar button', (bs) => bs.map((b) => b.id));
+const dock = await page.$eval('#btn-apps', (b) => { const r = b.getBoundingClientRect(); return { top: r.top, h: r.height, vh: innerHeight }; });
+check(order.join() === 'btn-settings' && dock.top > dock.vh * 0.75 && dock.h >= 44,
+  `settings in the top bar, Apps in the bottom dock (thumb zone) (${order}; dock at ${Math.round(dock.top)}/${dock.vh})`);
 // --- the apps button opens the drawer
 await page.click('#btn-apps');
 await page.waitForSelector('#home:not([hidden]) .app', { timeout: 8000 });
@@ -184,27 +186,38 @@ check(onPhone.length === 0 && stillActive === probe.address, `screensaver openin
 if (listed) sh(`hyprctl dispatch 'hl.dsp.window.close({ window = "address:${listed.address}" })'`);
 await page.screenshot({ path: `${SP}/e2e-app.png` });
 
-// --- input: tap to focus, type through the PWA keyboard path
+// --- input: tap to focus (pointer mode: real touch off), type through the PWA keyboard path
+const setTouch = (on) => page.evaluate(async (on) => applySettings(await api('/api/settings', { method: 'PUT', body: { touch: on } })), on);
+check(JSON.parse(sh('hyprctl devices -j')).touch.some((d) => d.name === 'hyprhole-touch'), 'virtual touchscreen exists while a phone is connected');
+await setTouch(false);
 const box = await page.$eval('#touch', (e) => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
 await page.touchscreen.tap(box.x, box.y);
 await sleep(300);
 const cursorMon = JSON.parse(sh('hyprctl cursorpos -j'));
 log('cursor after tap', JSON.stringify(cursorMon));
-check(cursorMon.x < -10000, 'virtual pointer moved onto the phone monitor');
+check(cursorMon.x < -10000, 'real touch off: tap moves the virtual pointer onto the phone monitor');
+await setTouch(true);
 await page.evaluate(() => { window.__sent = []; const orig = send; window.send = (m) => { if (m.t === 'text' || m.t === 'key') __sent.push(m); return orig(m); }; });
 const MODE = process.env.KBD_MODE || 'button';
-if (MODE === 'button') { await page.tap('#btn-kbd'); await sleep(200); }
-if (MODE === 'button-wait') { await page.tap('#btn-kbd'); await sleep(1500); }
+// The probe is a terminal (text-input-v3): the phone keyboard opens by itself.
+const autoKbd = await until(() => page.evaluate(() => S.kbdOpen && S.ime && S.ime.purpose), 3000);
+check(autoKbd === 'text' || autoKbd === 'terminal', `terminal focus opened the phone keyboard by itself (${autoKbd})`);
+const kbdShut = !(await page.evaluate(() => S.kbdOpen));
+if (MODE === 'button' && kbdShut) { await page.tap('#btn-kbd'); await sleep(200); }
+if (MODE === 'button-wait' && kbdShut) { await page.tap('#btn-kbd'); await sleep(1500); }
 await page.focus('#kbd');
 // Like an iPhone: a home-indicator safe area under the app view.
 await page.evaluate(() => document.documentElement.style.setProperty('--safe-b', '34px'));
 if (process.env.TYPE_MODE === 'wtype') { sh("wtype 'hello hyprhole å'"); sh('wtype -k Return'); }
 else { await page.keyboard.type('Hi, Hyprhole! #42 (åäö) ✓ xyz', { delay: 25 }); for (let i = 0; i < 5; i++) await page.keyboard.press('Backspace');
+  // The row scrolls sideways: every key, once scrolled to, is on top and at least 44 px wide.
   const hidden = await page.$$eval('#keyrow button', (bs) => bs.filter((b) => {
+    b.scrollIntoView({ inline: 'nearest', block: 'nearest' });
     const r = b.getBoundingClientRect();
-    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) !== b;
-  }).map((b) => b.textContent));
-  check(hidden.length === 0, `every key row key is visible and tappable${hidden.length ? ` (covered: ${hidden})` : ''}`);
+    return r.width < 44 || document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button') !== b;
+  }).map((b) => b.getAttribute('aria-label') || b.textContent));
+  await page.$eval('#keyrow', (r) => { r.scrollLeft = 0; });
+  check(hidden.length === 0, `every key row key is full size and tappable${hidden.length ? ` (covered: ${hidden})` : ''}`);
   // The key row's arrows, tapped where they are drawn (nothing may cover them).
   for (const k of ['Left', 'Up', 'Down', 'Right']) {
     const hit = await page.$eval(`#keyrow button[data-key="${k}"]`, (b) => {
@@ -239,7 +252,7 @@ check(cur.x > -10000, `cursor back on the desktop (${cur.x},${cur.y})`);
 
 // --- an app's own popup menus do reach the phone (Chromium context menu: Shift+F10)
 const preMenu = new Set(clients().map((c) => c.address));
-sh(`hyprctl dispatch 'hl.dsp.exec_cmd("chromium --user-data-dir=${SP}/chromium --no-first-run --app=data:text/html,%3Ctitle%3Ehyprhole-e2e-menu%3C/title%3E", { workspace = "special:hyprholetest silent" })'`);
+sh(`hyprctl dispatch 'hl.dsp.exec_cmd("chromium --user-data-dir=${SP}/chromium --no-first-run --app=data:text/html,%3Ctitle%3Ehyprhole-e2e-menu%3C%2Ftitle%3E%3Cbody%20style%3Dheight%3A100vh%3E%3Cinput%20type%3Demail%20autofocus%3E%3Cscript%3EaddEventListener%28%27touchstart%27%2C%28e%29%3D%3Edocument.title%3D%27hyprhole-e2e-menu%20touched%20%27%2Be.touches.length%29%3C%2Fscript%3E", { workspace = "special:hyprholetest silent" })'`);
 const menuWin = await until(() => clients().find((c) => c.title.includes('hyprhole-e2e-menu') && !preMenu.has(c.address)), 15000);
 check(!!menuWin, `menu test window spawned ${menuWin && menuWin.address}`);
 if (menuWin) {
@@ -255,6 +268,9 @@ if (menuWin) {
   const belowTop = (c, r) => r >= 4;
   const vm = change(v0, m0, belowTop);
   check(vm < 12, `video shows the window the phone opened (vs monitor ${vm.toFixed(1)})`);
+  // The page's email field has focus: the phone gets an email keyboard on its own.
+  const ime = await until(() => page.evaluate(() => S.ime && S.ime.show && S.kbdOpen && S.ime), 3000);
+  check(!!ime && ime.purpose === 'email', `focused text field opened the phone keyboard (${JSON.stringify(ime)})`);
   await page.evaluate(() => send({ t: 'key', name: 'F10', mods: 1 }));
   await sleep(1500);
   const [m1, v1] = [monitorGrid(), await videoGrid(page)];
@@ -262,6 +278,14 @@ if (menuWin) {
   check(mc > 8, `context menu opened on the phone monitor (change ${mc.toFixed(1)})`);
   check(vc > 8, `...and is in the phone's video (change ${vc.toFixed(1)})`);
   await page.evaluate(() => send({ t: 'key', name: 'Escape', mods: 0 }));
+  await sleep(300);
+  // Real touch: a finger on the phone is a touch in the app (not a mouse click).
+  const vbox = await page.$eval('#touch', (e) => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height * 0.6 }; });
+  await page.touchscreen.tap(vbox.x, vbox.y);
+  const touched = await until(() => clients().find((c) => c.address === menuWin.address && c.title.includes('touched')), 3000);
+  check(!!touched, `real touch reached the app as a touch event (${touched ? touched.title : 'title unchanged'})`);
+  const chrome = await page.evaluate(() => S.chrome);
+  check(!!chrome && /^#[0-9a-f]{6}$/.test(chrome.top) && /^#[0-9a-f]{6}$/.test(chrome.bottom), `window edge colours reached the phone (${JSON.stringify(chrome)})`);
   await page.tap('#btn-leave');
   await page.waitForSelector('#recents:not([hidden])', { timeout: 3000 });
   // Switching back to a window that doesn't repaint (an idle terminal) must still show it.

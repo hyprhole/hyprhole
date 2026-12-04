@@ -24,10 +24,17 @@ pub struct Geometry {
     /// Physical size of the headless monitor / video stream.
     pub px_w: u32,
     pub px_h: u32,
+    /// Refresh rate of the headless monitor: the phone's display rate, capped by `max_fps`.
+    #[serde(default = "sixty")]
+    pub hz: u32,
+}
+
+fn sixty() -> u32 {
+    60
 }
 
 impl Geometry {
-    pub fn for_viewport(cfg: &Config, vw: f64, vh: f64, dpr: f64) -> Self {
+    pub fn for_viewport(cfg: &Config, vw: f64, vh: f64, dpr: f64, hz: f64) -> Self {
         let (vw, vh) = (vw.clamp(200.0, 4000.0), vh.clamp(200.0, 4000.0));
         let css_w = vw.max(cfg.min_width as f64);
         let css_h = vh * css_w / vw;
@@ -39,7 +46,8 @@ impl Geometry {
         scale = ((scale * 2.0).floor() / 2.0).max(1.0);
         let px_w = (css_w as f64 * scale).round() as u32;
         let px_h = (css_h as f64 * scale).round() as u32;
-        Self { css_w, css_h, scale, px_w, px_h }
+        let hz = (hz.round() as u32).clamp(30, cfg.max_fps.max(30));
+        Self { css_w, css_h, scale, px_w, px_h, hz }
     }
 }
 
@@ -74,11 +82,13 @@ pub struct PhoneSettings {
     pub borders: bool,
     /// Shrink the window to the part of the screen the on-screen keyboard leaves free.
     pub fit_keyboard: bool,
+    /// Send fingers as real touch (a virtual touchscreen) instead of mouse clicks and scrolling.
+    pub touch: bool,
 }
 
 impl Default for PhoneSettings {
     fn default() -> Self {
-        Self { borders: true, fit_keyboard: true }
+        Self { borders: true, fit_keyboard: true, touch: true }
     }
 }
 
@@ -101,6 +111,18 @@ pub enum PhoneEvent {
     },
     Geometry {
         geometry: Geometry,
+    },
+    /// Desktop clipboard text (only while a window is open on the phone).
+    Clipboard {
+        text: String,
+    },
+    /// A desktop notification; `addr` is the window of the app that sent it, if known.
+    Notify {
+        id: u32,
+        app: String,
+        title: String,
+        body: String,
+        addr: Option<String>,
     },
 }
 
@@ -211,10 +233,12 @@ impl Phone {
              gaps_in = 0, gaps_out = 0, border_size = 0, no_rounding = true, no_shadow = true, decorate = false }}); \
              if HYPRHOLE_ANIM_RULE then HYPRHOLE_ANIM_RULE:set_enabled(false) end; \
              HYPRHOLE_ANIM_RULE = hl.window_rule({{ match = {{ workspace = {ws} }}, no_anim = true, idle_inhibit = \"always\" }}); \
-             hl.monitor({{ output = {mon}, mode = {mode}, position = \"-20000x0\", scale = {scale} }})",
+             hl.monitor({{ output = {mon}, mode = {mode}, position = \"-20000x0\", scale = {scale} }}); \
+             hl.device({{ name = {touch}, output = {mon} }})",
             ws = lua_str(&self.ws_sel()),
             mon = lua_str(&c.monitor_name),
-            mode = lua_str(&format!("{}x{}@60", g.px_w, g.px_h)),
+            mode = lua_str(&format!("{}x{}@{}", g.px_w, g.px_h, g.hz)),
+            touch = lua_str(crate::touch::DEVICE_NAME),
             scale = g.scale,
         );
         self.hypr.eval(&lua).await
@@ -686,7 +710,7 @@ mod tests {
     #[test]
     fn geometry_for_typical_phone() {
         let cfg = Config::default();
-        let g = Geometry::for_viewport(&cfg, 390.0, 816.0, 3.0);
+        let g = Geometry::for_viewport(&cfg, 390.0, 816.0, 3.0, 60.0);
         assert_eq!((g.css_w, g.css_h), (388, 816));
         assert_eq!(g.scale, 2.0); // capped by max_scale
         assert_eq!((g.px_w, g.px_h), (776, 1632));
@@ -696,7 +720,11 @@ mod tests {
     #[test]
     fn narrow_phones_letterbox_at_min_width() {
         let cfg = Config::default();
-        let g = Geometry::for_viewport(&cfg, 320.0, 640.0, 2.0);
+        let g = Geometry::for_viewport(&cfg, 320.0, 640.0, 2.0, 60.0);
+        assert_eq!(g.hz, 60);
+        assert_eq!(Geometry::for_viewport(&cfg, 320.0, 640.0, 2.0, 119.6).hz, 120);
+        assert_eq!(Geometry::for_viewport(&cfg, 320.0, 640.0, 2.0, 144.0).hz, cfg.max_fps);
+        assert_eq!(Geometry::for_viewport(&cfg, 320.0, 640.0, 2.0, 0.0).hz, 30);
         assert_eq!(g.css_w, 360);
         assert_eq!(g.css_h, 720);
     }
@@ -704,7 +732,7 @@ mod tests {
     #[test]
     fn scale_respects_max_height_and_half_steps() {
         let cfg = Config { max_height_px: 1600, ..Config::default() };
-        let g = Geometry::for_viewport(&cfg, 412.0, 900.0, 2.625);
+        let g = Geometry::for_viewport(&cfg, 412.0, 900.0, 2.625, 60.0);
         assert!(g.px_h <= 1600);
         assert_eq!((g.scale * 2.0).fract(), 0.0);
         assert_eq!(g.px_w as f64, g.css_w as f64 * g.scale);

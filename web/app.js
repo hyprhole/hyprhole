@@ -5,6 +5,7 @@
 const $ = (s) => document.querySelector(s);
 const GESTURE_BAR = 28;
 const KEYROW_H = 46;
+const EDGE = 20; // touches starting this close to the left edge are the back gesture
 
 const S = {
   host: '',
@@ -21,7 +22,11 @@ const S = {
   kbdOpen: false,
   retry: 0,
   lastViewport: '',
-  settings: null,        // { borders, fit_keyboard, frame: { gap, border, color } } (shared by all clients)
+  settings: null,        // { borders, fit_keyboard, touch, frame: { gap, border, color } } (shared by all clients)
+  cursor: false,         // desktop pointer painted into the video (a mouse is attached to the phone)
+  chrome: null,          // { top, bottom }: edge colours of the streamed window
+  hz: 0,                 // display refresh rate estimate
+  openOnConnect: null,   // addr to open once connected (tapped notification)
 };
 
 // ------------------------------------------------------------------ utils
@@ -59,6 +64,10 @@ function send(msg) {
   return false;
 }
 
+function buzz(ms) {
+  if (navigator.vibrate) navigator.vibrate(ms);
+}
+
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -75,16 +84,53 @@ function el(tag, attrs = {}, ...kids) {
 function show(name, push = true) {
   if (S.screen === name) return;
   const prev = S.screen;
+  const hero = prev === 'appview' && name === 'recents' && S.active && grabFrame();
   for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== name;
   S.screen = name;
   if (name !== 'appview') S.leaving = false;
   if (push && name !== 'recents' && name !== 'pair') history.pushState({ screen: name }, '');
   if (prev === 'appview' && name !== 'appview') {
     setKeyboard(false);
+    cancelTouches();
+    hidePlaceholder(false);
     send({ t: 'home' });
   }
   if (name === 'recents') startThumbs(); else stopThumbs();
   if (name === 'appview') layoutApp();
+  if (hero) shrinkInto(hero, S.active.addr);
+  applyChrome();
+}
+
+/** Animate el's box from viewport rect a to b; resolves when done. */
+function fly(el, a, b, r0, r1) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return Promise.resolve();
+  const o = el.offsetParent ? el.offsetParent.getBoundingClientRect() : { left: 0, top: 0 };
+  const box = (r, rad) => ({ left: `${r.left - o.left}px`, top: `${r.top - o.top}px`, width: `${r.width}px`, height: `${r.height}px`, borderRadius: rad });
+  return el.animate([box(a, r0), box(b, r1)], { duration: 260, easing: 'cubic-bezier(.2, 0, 0, 1)' }).finished.catch(() => {});
+}
+
+/** The current video frame, to shrink back into its card when leaving the app view. */
+function grabFrame() {
+  const v = $('#video');
+  if (!v.videoWidth) return null;
+  const c = el('canvas', { class: 'hero', width: v.videoWidth, height: v.videoHeight });
+  c.getContext('2d').drawImage(v, 0, 0);
+  return { c, r: v.getBoundingClientRect() };
+}
+
+function shrinkInto(hero, addr) {
+  const img = document.querySelector(`#recent-grid .card[data-addr="${addr}"] img.thumb`);
+  if (!img) return;
+  img.style.opacity = 0;
+  document.body.append(hero.c);
+  fly(hero.c, hero.r, img.getBoundingClientRect(), '0px', '16px').then(() => { hero.c.remove(); img.style.opacity = ''; });
+}
+
+/** Status bar and letterbox take the window's edge colours, unless the frame is drawn. */
+function applyChrome() {
+  const c = S.screen === 'appview' && S.chrome && !frameInset() ? S.chrome : null;
+  $('meta[name=theme-color]').content = c ? c.top : S.screen === 'appview' ? '#000000' : '#0b0d10';
+  $('#appview').style.background = c ? `linear-gradient(${c.top} 50%, ${c.bottom} 50%)` : '';
 }
 
 window.addEventListener('popstate', (e) => {
@@ -101,6 +147,7 @@ function bindGestureBars() {
     bar.addEventListener('touchmove', (e) => {
       if (y0 !== null && y0 - e.touches[0].clientY > 30) {
         y0 = null;
+        buzz(15);
         goRecents();
       }
     }, { passive: true });
@@ -118,7 +165,7 @@ function bindEdgeBack() {
   let start = null;
   document.addEventListener('touchstart', (e) => {
     const t = e.touches[0];
-    start = t.clientX < 18 && S.screen !== 'recents' && S.screen !== 'pair' ? { x: t.clientX, y: t.clientY } : null;
+    start = t.clientX < EDGE && S.screen !== 'recents' && S.screen !== 'pair' ? { x: t.clientX, y: t.clientY } : null;
   }, { passive: true, capture: true });
   document.addEventListener('touchmove', (e) => {
     if (!start) return;
@@ -126,6 +173,7 @@ function bindEdgeBack() {
     if (t.clientX - start.x > 70 && Math.abs(t.clientY - start.y) < 60) {
       start = null;
       e.stopPropagation();
+      buzz(15);
       history.back();
     }
   }, { passive: true, capture: true });
@@ -197,10 +245,26 @@ function guessDeviceName() {
 // ------------------------------------------------------------------ main
 
 async function start() {
-  history.replaceState({ screen: 'recents' }, '');
+  S.openOnConnect = new URLSearchParams(location.search).get('open');
+  history.replaceState({ screen: 'recents' }, '', '/');
   show('recents', false);
-  await Promise.all([loadApps(), connectEvents(), loadSettings()]);
+  await Promise.all([loadApps(), connectEvents(), loadSettings(), measureHz()]);
   connectRTC();
+}
+
+/** Estimate the display refresh rate from requestAnimationFrame over ~0.5 s. */
+function measureHz() {
+  return new Promise((res) => {
+    let n = 0, t0 = 0;
+    const tick = (t) => {
+      if (!t0) t0 = t;
+      if (t - t0 < 500) { n++; requestAnimationFrame(tick); return; }
+      S.hz = Math.round((n * 1000) / (t - t0));
+      res();
+    };
+    requestAnimationFrame(tick);
+    setTimeout(res, 800); // rAF doesn't run while hidden
+  });
 }
 
 async function loadApps() {
@@ -288,6 +352,12 @@ function refreshThumbs() {
   }
 }
 
+// "5" → "WS 5"; special and named scratch workspaces → "Hidden".
+function wsLabel(ws) {
+  const s = String(ws ?? '');
+  return /^-?\d+$/.test(s) && Number(s) > 0 ? `WS ${s}` : s.startsWith('special') || !s ? 'Hidden' : s;
+}
+
 function renderRecents() {
   const grid = $('#recent-grid');
   const existing = new Map([...grid.children].map((c) => [c.dataset.addr, c]));
@@ -300,22 +370,24 @@ function renderRecents() {
       const img = el('img', { class: 'thumb', alt: '', 'data-addr': w.addr, src: thumbUrl(w) });
       img.onerror = () => { img.style.visibility = 'hidden'; };
       img.onload = () => { img.style.visibility = ''; };
-      card = el('button', { class: 'card', 'data-addr': w.addr, onclick: () => openWindow(w.addr) }, img,
-        el('div', { class: 'meta' }));
+      card = el('button', { class: 'card', 'data-addr': w.addr, onclick: () => { buzz(8); openWindow(w.addr, img); } },
+        el('div', { class: 'shot' }, img), el('div', { class: 'meta' }));
     }
     const meta = card.querySelector('.meta');
+    const name = app ? app.name : w.class;
     meta.replaceChildren(
-      app && app.has_icon ? el('img', { src: `/api/apps/${encodeURIComponent(app.id)}/icon`, alt: '' }) : el('span', { class: 'ph' }),
-      el('div', { class: 'txt' }, el('div', { class: 't' }, w.title || w.class), el('div', { class: 's' }, `${app ? app.name : w.class} · ${w.on_phone ? 'on phone' : 'workspace ' + w.workspace}`)),
+      iconEl(app || { name }, 'icon'),
+      el('div', { class: 'txt' }, el('div', { class: 't' }, w.title || name), el('div', { class: 's' }, name)),
     );
-    card.querySelectorAll('.badge').forEach((n) => n.remove());
-    if (w.on_phone) card.append(el('span', { class: 'badge' }, 'On phone'));
+    card.querySelectorAll('.chip').forEach((n) => n.remove());
+    card.querySelector('.shot').append(el('span', { class: w.on_phone ? 'chip on' : 'chip' }, w.on_phone ? 'On phone' : wsLabel(w.workspace)));
     return card;
   });
   grid.replaceChildren(...cards);
 }
 
-$('#btn-apps').addEventListener('click', () => show('home'));
+$('#btn-apps').addEventListener('click', () => { buzz(8); show('home'); });
+$('#btn-empty-apps').addEventListener('click', () => { buzz(8); show('home'); });
 $('#btn-back').addEventListener('click', () => history.back());
 $('#btn-settings').addEventListener('click', () => { show('settings'); loadSettings(); });
 $('#btn-settings-back').addEventListener('click', () => history.back());
@@ -327,6 +399,7 @@ function applySettings(s) {
     box.disabled = false;
   }
   onViewportChange(); // the frame and keyboard fit change the phone screen's size
+  applyChrome();
 }
 
 async function loadSettings() {
@@ -350,6 +423,29 @@ for (const box of document.querySelectorAll('[data-setting]')) {
   });
 }
 
+// Desktop notifications: a permission on this phone, not a shared setting.
+function renderNotif() {
+  const b = $('#btn-notif');
+  if (!('Notification' in window)) { b.closest('.setting').hidden = true; return; }
+  const p = Notification.permission;
+  b.textContent = p === 'granted' ? 'On' : p === 'denied' ? 'Blocked' : 'Allow';
+  b.disabled = p !== 'default';
+}
+$('#btn-notif').addEventListener('click', () => Notification.requestPermission().then(renderNotif));
+
+function notify(m) {
+  if (!('Notification' in window) || Notification.permission !== 'granted' || !navigator.serviceWorker) return;
+  if (document.visibilityState === 'visible' && S.screen === 'appview' && S.active && S.active.addr === m.addr) return;
+  navigator.serviceWorker.ready
+    .then((r) => r.showNotification(m.title || m.app, { body: m.body, tag: `hyprhole-${m.id}`, icon: '/icon.svg', data: { addr: m.addr } }))
+    .catch(() => {});
+}
+
+function openFromNotification(addr) {
+  if (!addr) return goRecents();
+  if (S.connected) openWindow(addr); else S.openOnConnect = addr;
+}
+
 /** The part of the screen the app view uses: all of it, or (fit_keyboard) only what the
  *  on-screen keyboard leaves visible, so the frame ends just above the keyboard. */
 function appArea() {
@@ -368,12 +464,42 @@ $('#btn-leave').addEventListener('click', leaveApp);
 
 // ------------------------------------------------------------------ open / launch
 
-function openWindow(addr) {
+function openWindow(addr, thumb) {
   if (!S.connected) return toast('Not connected yet');
   S.pendingOpen = addr;
-  setStatus(S.active && S.active.addr === addr ? null : 'Opening…');
+  const same = S.active && S.active.addr === addr;
+  // Zoom up from the card's thumbnail, which stays until the window's first frame decodes.
+  const ph = $('#ph');
+  const useThumb = !!(thumb && thumb.naturalWidth && thumb.style.visibility !== 'hidden');
+  const from = useThumb && thumb.getBoundingClientRect();
+  ph.hidden = !useThumb;
+  if (useThumb) ph.src = thumb.src;
+  setStatus(same || useThumb ? null : 'Opening…');
   show('appview');
+  if (useThumb) {
+    fly(ph, from, ph.getBoundingClientRect(), '16px', '0px');
+    if (same) revealWhenDecoded();
+  }
   send({ t: 'open', addr });
+}
+
+/** Cross-fade from the placeholder once a frame received from now on is decoded. */
+function revealWhenDecoded() {
+  const v = $('#video'), ph = $('#ph'), src = ph.src, t = performance.now();
+  if (!v.requestVideoFrameCallback) return setTimeout(() => { if (ph.src === src) hidePlaceholder(true); }, 300);
+  const cb = (now, meta) => {
+    if (ph.hidden || ph.src !== src) return;
+    if (meta.receiveTime !== undefined && meta.receiveTime < t) return v.requestVideoFrameCallback(cb);
+    hidePlaceholder(true);
+  };
+  v.requestVideoFrameCallback(cb);
+}
+
+function hidePlaceholder(fade) {
+  const ph = $('#ph');
+  if (ph.hidden) return;
+  if (!fade) { ph.hidden = true; return; }
+  ph.animate([{ opacity: 1 }, { opacity: 0 }], 150).onfinish = () => { ph.hidden = true; };
 }
 
 function launch(app) {
@@ -410,10 +536,13 @@ function onActive(msg) {
     if (S.pendingOpen) {
       S.pendingOpen = null;
       setStatus(null);
+      if (!$('#ph').hidden) revealWhenDecoded();
     }
   } else if (S.screen === 'appview' && !S.pendingOpen && !S.leaving) {
     // The window closed or was sent back to the desktop.
     history.back();
+  } else {
+    hidePlaceholder(false);
   }
   if (S.screen === 'recents') renderRecents();
 }
@@ -423,7 +552,7 @@ function onActive(msg) {
 function viewport() {
   const f = frameInset();
   const h = appArea().h - (S.kbdOpen ? KEYROW_H : 0) - 2 * f;
-  return { w: innerWidth - 2 * f, h: Math.max(200, h), dpr: devicePixelRatio || 1 };
+  return { w: innerWidth - 2 * f, h: Math.max(200, h), dpr: devicePixelRatio || 1, ...(S.hz && { hz: S.hz }) };
 }
 
 async function connectRTC() {
@@ -439,6 +568,8 @@ async function connectRTC() {
     S.retry = 0;
     setConn(true);
     if (S.screen === 'appview' && S.active) send({ t: 'open', addr: S.active.addr });
+    send({ t: 'cursor', show: S.cursor });
+    if (S.openOnConnect) { openWindow(S.openOnConnect); S.openOnConnect = null; }
   };
   dc.onclose = () => { S.connected = false; setConn(false); };
   dc.onmessage = (e) => {
@@ -446,8 +577,12 @@ async function connectRTC() {
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.t === 'active') onActive(m);
     else if (m.t === 'geometry') S.geometry = m.geometry;
-    else if (m.t === 'error') { toast(m.message); if (S.pendingOpen) { S.pendingOpen = null; setStatus(null); history.back(); } }
+    else if (m.t === 'error') { toast(m.message); if (S.pendingOpen) { S.pendingOpen = null; setStatus(null); hidePlaceholder(false); history.back(); } }
     else if (m.t === 'pong') S.rtt = performance.now() - m.ts;
+    else if (m.t === 'chrome') { S.chrome = m; applyChrome(); }
+    else if (m.t === 'clipboard') { if (navigator.clipboard) navigator.clipboard.writeText(m.text).catch(() => {}); }
+    else if (m.t === 'notify') notify(m);
+    else if (m.t === 'ime') onIme(m);
   };
   pc.ontrack = (e) => {
     try { e.receiver.playoutDelayHint = 0; } catch {}
@@ -498,6 +633,7 @@ function setConn(ok) {
   const d = $('#conn-dot');
   d.classList.toggle('ok', ok === true);
   d.classList.toggle('bad', ok === false);
+  $('#conn-text').textContent = ok === true ? 'Connected' : ok === false ? 'Offline · retrying' : 'Connecting…';
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -546,6 +682,10 @@ function layoutApp() {
   v.inset = `${f}px auto auto ${f}px`;
   v.width = `calc(100% - ${2 * f}px)`;
   v.height = `calc(100% - ${bottom + 2 * f}px)`;
+  const ph = $('#ph').style;
+  ph.inset = v.inset;
+  ph.width = v.width;
+  ph.height = v.height;
   const fr = $('#frame');
   fr.hidden = !f;
   if (f) {
@@ -577,13 +717,80 @@ function norm(cx, cy) {
   return { x: (cx - ox) / w, y: (cy - oy) / h, w, h };
 }
 
+function setCursor(show) {
+  if (S.cursor === show) return;
+  S.cursor = show;
+  send({ t: 'cursor', show });
+}
+
+// Real touch: every finger goes to the desktop as-is (pointerId → { id, x, y, dirty }).
+const fingers = new Map();
+let touchFlush = false;
+
+function touchMode() {
+  return !!(S.settings && S.settings.touch);
+}
+
+function sendTouch(f, phase) {
+  send({ t: 'touch', id: f.id, phase, x: f.x, y: f.y });
+}
+
+/** The phone took the gesture over (back, bottom bar): release every finger. */
+function cancelTouches() {
+  for (const f of fingers.values()) sendTouch(f, 'cancel');
+  fingers.clear();
+}
+
 function bindTouch() {
   const layer = $('#touch');
   const TAP_SLOP = 10, LONG_MS = 500;
   let g = null;
 
+  const clamp = (v) => Math.min(1, Math.max(0, v));
+  layer.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') return setCursor(true);
+    setCursor(false);
+    if (!touchMode() || e.clientX < EDGE || fingers.size >= 10) return;
+    const p = norm(e.clientX, e.clientY);
+    if (p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1) return;
+    const used = new Set([...fingers.values()].map((f) => f.id));
+    let id = 0;
+    while (used.has(id)) id++;
+    const f = { id, x: p.x, y: p.y, dirty: false };
+    fingers.set(e.pointerId, f);
+    sendTouch(f, 'down');
+  });
+  layer.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'mouse') return setCursor(true);
+    const f = fingers.get(e.pointerId);
+    if (!f) return;
+    const p = norm(e.clientX, e.clientY);
+    f.x = clamp(p.x);
+    f.y = clamp(p.y);
+    f.dirty = true;
+    if (touchFlush) return;
+    touchFlush = true; // at most one move per finger per frame
+    requestAnimationFrame(() => {
+      touchFlush = false;
+      for (const q of fingers.values()) if (q.dirty) { q.dirty = false; sendTouch(q, 'move'); }
+    });
+  });
+  const lift = (e) => {
+    const f = fingers.get(e.pointerId);
+    if (!f) return;
+    fingers.delete(e.pointerId);
+    const p = norm(e.clientX, e.clientY);
+    f.x = clamp(p.x);
+    f.y = clamp(p.y);
+    sendTouch(f, e.type === 'pointerup' ? 'up' : 'cancel');
+  };
+  layer.addEventListener('pointerup', lift);
+  layer.addEventListener('pointercancel', lift);
+
+  // Real touch off: tap = click, long-press = right click, drag = scroll.
   layer.addEventListener('touchstart', (e) => {
     e.preventDefault();
+    if (touchMode()) return;
     if (e.touches.length > 1) {
       // Two fingers: treat as scroll from the midpoint; cancel any pending tap.
       if (g) { clearTimeout(g.long); g.mode = 'scroll'; }
@@ -603,7 +810,7 @@ function bindTouch() {
 
   layer.addEventListener('touchmove', (e) => {
     e.preventDefault();
-    if (!g) return;
+    if (!g || touchMode()) return;
     const t = e.touches[0];
     if (g.mode === 'pending' && Math.hypot(t.clientX - g.x0, t.clientY - g.y0) > TAP_SLOP) {
       clearTimeout(g.long);
@@ -641,7 +848,7 @@ function bindTouch() {
   layer.addEventListener('mousedown', (e) => { const p = norm(e.clientX, e.clientY); down = p; send({ t: 'down', x: p.x, y: p.y }); });
   layer.addEventListener('mousemove', (e) => { const p = norm(e.clientX, e.clientY); send({ t: 'move', x: p.x, y: p.y }); });
   layer.addEventListener('mouseup', (e) => { if (!down) return; const p = norm(e.clientX, e.clientY); send({ t: 'up', x: p.x, y: p.y }); down = null; });
-  layer.addEventListener('contextmenu', (e) => { e.preventDefault(); const p = norm(e.clientX, e.clientY); send({ t: 'tap', x: p.x, y: p.y, button: 'right' }); });
+  layer.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!S.cursor) return; const p = norm(e.clientX, e.clientY); send({ t: 'tap', x: p.x, y: p.y, button: 'right' }); });
   layer.addEventListener('wheel', (e) => {
     e.preventDefault();
     const p = norm(e.clientX, e.clientY);
@@ -726,20 +933,41 @@ function bindKeyboard() {
 
   $('#btn-kbd').addEventListener('pointerdown', (e) => {
     e.preventDefault(); // keep focus where it is until we decide
+    S.kbdAuto = false;
     setKeyboard(!S.kbdOpen);
   });
   for (const b of document.querySelectorAll('#keyrow button')) {
+    // The row scrolls sideways: a key fires on a tap (pointer up without moving),
+    // never at the start of a swipe. Scrolling cancels the pointer.
+    let down = null;
     b.addEventListener('pointerdown', (e) => {
       e.preventDefault(); // don't steal focus from the textarea (keeps the OS keyboard up)
+      down = { x: e.clientX, id: e.pointerId };
+    });
+    b.addEventListener('pointercancel', () => { down = null; });
+    b.addEventListener('pointerup', (e) => {
+      if (!down || down.id !== e.pointerId || Math.abs(e.clientX - down.x) > 10) { down = null; return; }
+      down = null;
+      if (b.id === 'key-paste') return; // handled by its click (clipboard reads need it)
       if (b.dataset.mod) {
         const m = Number(b.dataset.mod);
         S.mods ^= m;
         b.classList.toggle('on', !!(S.mods & m));
-      } else {
+      } else if (b.dataset.key) {
         sendKey(b.dataset.key);
       }
+      buzz(8);
     });
   }
+  // On click (not pointerdown): reading the clipboard needs a user activation.
+  $('#key-paste').addEventListener('click', async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) send({ t: 'paste', text });
+    } catch {
+      toast('Could not read the clipboard');
+    }
+  });
 }
 
 function clearMods() {
@@ -747,7 +975,23 @@ function clearMods() {
   document.querySelectorAll('#keyrow .mod').forEach((b) => b.classList.remove('on'));
 }
 
+// The app on the phone focused (or left) a text field: open the matching keyboard.
+// Browsers only show it within a few seconds of a user tap, which the focusing tap is.
+const INPUTMODE = { email: 'email', url: 'url', number: 'numeric', phone: 'tel', terminal: 'text', password: 'text' };
+function onIme(m) {
+  S.ime = m;
+  if (S.screen !== 'appview') return;
+  const ta = $('#kbd');
+  if (m.show) {
+    ta.setAttribute('inputmode', INPUTMODE[m.purpose] || 'text');
+    ta.setAttribute('autocapitalize', m.capitalize ? 'sentences' : 'off');
+    ta.setAttribute('autocomplete', m.purpose === 'password' ? 'off' : 'on');
+    if (!S.kbdOpen) { S.kbdAuto = true; setKeyboard(true); }
+  } else if (S.kbdOpen && S.kbdAuto) setKeyboard(false);
+}
+
 function setKeyboard(on) {
+  if (!on) S.kbdAuto = false;
   S.kbdOpen = on;
   $('#keyrow').hidden = !on;
   $('#btn-kbd').classList.toggle('on', on);
@@ -762,5 +1006,9 @@ bindGestureBars();
 bindEdgeBack();
 bindTouch();
 bindKeyboard();
-if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
+renderNotif();
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.t === 'open') openFromNotification(e.data.addr); });
+}
 boot();

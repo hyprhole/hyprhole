@@ -16,7 +16,8 @@ pub struct Config {
     pub encoder: String,
     pub vaapi_device: String,
     pub bitrate_kbps: u32,
-    /// Upper bound on frames fed to the encoder per second (capture is damage driven).
+    /// Upper bound on frames fed to the encoder per second (capture is damage driven),
+    /// and on the phone monitor's refresh rate. Each phone gets its own display rate up to this.
     pub max_fps: u32,
     /// Upper bound on the headless monitor's scale factor.
     pub max_scale: f64,
@@ -34,6 +35,9 @@ pub struct Config {
     /// Window classes that are never offered to the phone and are closed if they
     /// open on the phone monitor (screensavers that open one window per monitor).
     pub hidden_classes: Vec<String>,
+    /// User service of the desktop input method, paused while a phone is connected so
+    /// Hyprhole can be the input method (and open the phone keyboard). Empty: never pause.
+    pub input_method_service: String,
 }
 
 impl Default for Config {
@@ -46,7 +50,7 @@ impl Default for Config {
             encoder: "auto".into(),
             vaapi_device: "/dev/dri/renderD128".into(),
             bitrate_kbps: 6000,
-            max_fps: 60,
+            max_fps: 120,
             max_scale: 2.0,
             max_height_px: 1920,
             min_width: 360,
@@ -56,6 +60,7 @@ impl Default for Config {
             monitor_name: "HYPRHOLE-1".into(),
             workspace_name: "hyprhole".into(),
             hidden_classes: vec!["org.omarchy.screensaver".into()],
+            input_method_service: "omarchy-fcitx5.service".into(),
         }
     }
 }

@@ -2,6 +2,9 @@
   --bg: #0b0d10;
   --panel: #151920;
   --panel-2: #1d232c;
+  --hair: rgba(255,255,255,.06);
+  --glass: rgba(20,24,30,.55);
+  --ease: cubic-bezier(.2,.8,.2,1);
   --text: #e8ecf1;
   --muted: #8b95a3;
   --accent: #5aa9ff;
@@ -48,25 +51,68 @@ button.primary:disabled { opacity: .5; }
 
 /* ---------- top bar */
 .topbar { display: flex; align-items: center; gap: 8px; padding: 10px 14px 6px; min-height: 52px; }
-.topbar .title { font-weight: 600; font-size: 18px; }
+.topbar .title { font-weight: 700; font-size: 20px; }
 .topbar .spacer { flex: 1; }
-.host { flex: 1; display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 17px; }
-.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); transition: background .3s; }
+.topbar.large { align-items: flex-start; padding: 14px 16px 10px; }
+.host { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+#host-name { font-weight: 700; font-size: 28px; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); transition: background .3s; }
 .dot.ok { background: var(--ok); }
 .dot.bad { background: var(--danger); }
 .icon-btn {
-  width: 42px; height: 42px; border-radius: 12px; border: 0; background: var(--panel);
-  display: grid; place-items: center;
+  width: 44px; height: 44px; border-radius: 14px; border: 0; background: var(--panel);
+  display: grid; place-items: center; transition: transform .12s var(--ease), background .12s;
 }
+/* Immediate touch feedback everywhere: brighten and press in. */
+.icon-btn:active, .dock-btn:active, .pill:active, button.primary:active, .setting:active { transform: scale(.97); }
+.icon-btn:active { background: var(--panel-2); }
 .icon-btn svg { fill: none; stroke-width: 1.8; }
 #btn-apps svg { fill: currentColor; stroke: none; }
 
+/* ---------- bottom dock (primary action, thumb zone) */
+.dock {
+  position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: center;
+  padding: 12px 16px calc(16px + var(--safe-b)); pointer-events: none;
+  background: linear-gradient(to top, var(--bg) 40%, transparent);
+}
+.dock-btn {
+  pointer-events: auto; display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 26px;
+  border: 1px solid var(--hair); border-radius: 999px; background: var(--panel-2); font-weight: 600; font-size: 16px;
+  box-shadow: 0 8px 28px rgba(0,0,0,.45); transition: transform .12s var(--ease);
+}
+
+/* ---------- empty state */
+.empty {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 6px; padding: 24px; text-align: center; color: var(--muted);
+}
+.empty .t { color: var(--text); font-size: 17px; font-weight: 600; margin-top: 8px; }
+.empty .s { font-size: 14px; }
+.empty svg { fill: none; }
+.empty button.primary { width: auto; padding: 14px 28px; margin-top: 18px; border-radius: 999px; }
+
 /* ---------- settings */
-.settings-list { margin: 6px 14px; border-radius: var(--radius); background: var(--panel); overflow: hidden; }
-.setting { display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
-.setting .txt { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-.setting .t { font-size: 16px; }
-.setting .s { font-size: 12px; color: var(--muted); }
+.settings-scroll { flex: 1; overflow-y: auto; padding-bottom: calc(24px + var(--safe-b)); }
+.section {
+  margin: 18px 30px 8px; font-size: 13px; font-weight: 600; letter-spacing: .04em; color: var(--muted);
+  text-transform: uppercase;
+}
+.settings-list { margin: 0 16px; border-radius: 20px; background: var(--panel); overflow: hidden; }
+.setting {
+  display: flex; align-items: center; gap: 14px; padding: 12px 16px; min-height: 64px;
+  transition: background .12s, transform .12s var(--ease);
+}
+.setting + .setting { border-top: 1px solid var(--hair); }
+.setting:active { background: var(--panel-2); }
+.setting .ic {
+  flex: none; width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center;
+  background: rgba(90,169,255,.14); color: var(--accent);
+}
+.setting .ic svg { fill: none; }
+.setting .txt { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.setting .t { font-size: 15px; font-weight: 500; }
+.setting .s { font-size: 13px; color: var(--muted); line-height: 1.35; }
 .switch {
   appearance: none; -webkit-appearance: none; flex: none; margin: 0; position: relative;
   width: 51px; height: 31px; border-radius: 16px; background: var(--panel-2); transition: background .2s;
@@ -78,57 +124,75 @@ button.primary:disabled { opacity: .5; }
 .switch:checked { background: var(--ok); }
 .switch:checked::after { transform: translateX(20px); }
 .switch:disabled { opacity: .5; }
+.pill { flex: none; min-width: 72px; min-height: 36px; padding: 0 14px; border-radius: 18px; border: 0; background: var(--accent); color: #06121f; font-weight: 600; }
+.pill:disabled { background: var(--panel-2); color: var(--muted); }
 
 /* ---------- app drawer */
-.search-wrap { padding: 4px 14px 10px; }
-#search {
-  width: 100%; padding: 11px 16px; border-radius: 22px; border: 0; background: var(--panel);
-  color: var(--text); font-size: 16px; outline: none;
+.search-wrap {
+  position: relative; display: flex; align-items: center; margin: 8px 16px calc(12px + var(--safe-b));
+  color: var(--muted);
 }
+.search-wrap svg { position: absolute; left: 16px; fill: none; pointer-events: none; }
+#search {
+  width: 100%; height: 48px; padding: 0 16px 0 44px; border-radius: 999px; border: 1px solid var(--hair);
+  background: var(--panel); color: var(--text); font-size: 16px; outline: none;
+  box-shadow: 0 -6px 24px rgba(0,0,0,.35);
+}
+#search:focus { border-color: rgba(90,169,255,.5); }
 .app-grid {
-  flex: 1; overflow-y: auto; padding: 6px 10px calc(40px + var(--safe-b));
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 14px 4px; align-content: start;
+  flex: 1; overflow-y: auto; padding: 8px 8px 8px;
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px 2px; align-content: start;
 }
 .app {
-  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 2px;
-  border: 0; background: none; border-radius: 14px;
+  display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 6px 2px;
+  border: 0; background: none; border-radius: 16px; transition: transform .12s var(--ease), background .12s;
 }
-.app:active { background: var(--panel); }
+.app:active { background: var(--panel); transform: scale(.95); }
 .app-icon {
-  width: 54px; height: 54px; border-radius: 14px; background: var(--panel-2);
-  display: grid; place-items: center; overflow: hidden; font-weight: 700; font-size: 22px; color: var(--muted);
+  width: 60px; height: 60px; border-radius: 16px; background: var(--panel-2);
+  display: grid; place-items: center; overflow: hidden; font-weight: 700; font-size: 24px; color: var(--muted);
 }
-.app-icon img { width: 44px; height: 44px; object-fit: contain; }
+.app-icon img { width: 48px; height: 48px; object-fit: contain; }
 .app-name {
-  font-size: 12px; text-align: center; max-width: 100%; overflow: hidden;
+  font-size: 13px; text-align: center; max-width: 100%; overflow: hidden;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.25;
 }
 
 /* ---------- recents */
 .recent-grid {
-  flex: 1; overflow-y: auto; padding: 6px 14px calc(24px + var(--safe-b));
-  display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; align-content: start;
+  flex: 1; overflow-y: auto; padding: 4px 16px calc(104px + var(--safe-b)); /* room for the dock */
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; align-content: start;
 }
 .card {
-  position: relative; border-radius: var(--radius); background: var(--panel); overflow: hidden;
-  border: 0; padding: 0; text-align: left; display: flex; flex-direction: column;
+  position: relative; border-radius: 20px; background: var(--panel); overflow: hidden; min-width: 0;
+  border: 1px solid var(--hair); padding: 0; text-align: left; display: flex; flex-direction: column;
+  transition: transform .12s var(--ease), background .12s;
 }
-.card:active { transform: scale(.98); }
-.card .thumb { aspect-ratio: 16 / 10; width: 100%; background: #000; object-fit: cover; object-position: top; display: block; }
-.card .meta { display: flex; gap: 8px; align-items: center; padding: 8px 10px; min-width: 0; }
-.card .meta img, .card .meta .ph { width: 20px; height: 20px; flex: none; border-radius: 5px; }
-.card .meta .ph { background: var(--panel-2); }
-.card .txt { min-width: 0; }
-.card .t { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.card .s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.card .badge {
-  position: absolute; top: 8px; left: 8px; font-size: 11px; padding: 2px 8px; border-radius: 10px;
-  background: var(--accent); color: #06121f; font-weight: 600;
+.card:active { transform: scale(.97); background: var(--panel-2); }
+/* The shot box owns the 16:10 size, so the grid row is right before the image loads. */
+.card .shot { position: relative; flex: none; aspect-ratio: 16 / 10; background: #000; }
+.card .thumb { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.card .meta { flex: none; display: flex; gap: 10px; align-items: center; padding: 10px 12px 12px; min-width: 0; }
+.card .icon {
+  width: 24px; height: 24px; flex: none; border-radius: 7px; background: var(--panel-2); overflow: hidden;
+  display: grid; place-items: center; font-size: 12px; font-weight: 700; color: var(--muted);
 }
+.card .icon img { width: 24px; height: 24px; object-fit: contain; }
+.card .txt { min-width: 0; flex: 1; }
+.card .t { font-size: 15px; font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .s { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .chip {
+  position: absolute; top: 8px; left: 8px; font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px;
+  background: rgba(0,0,0,.6); color: #e8ecf1; backdrop-filter: blur(6px); letter-spacing: .02em;
+}
+.card .chip.on { background: var(--accent); color: #06121f; }
 
 /* ---------- app view */
 #appview { background: #000; padding-top: 0; }
-#video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+#video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: none; }
+/* The card's thumbnail stands in for the window until its first frame is decoded. */
+.placeholder { position: absolute; object-fit: cover; object-position: top; pointer-events: none; }
+.hero { position: fixed; z-index: 30; object-fit: cover; object-position: top; pointer-events: none; }
 .frame { position: absolute; pointer-events: none; }
 .touch { position: absolute; inset: 0 0 28px 0; touch-action: none; }
 .app-status {
@@ -141,23 +205,32 @@ button.primary:disabled { opacity: .5; }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 .fab {
-  position: absolute; right: 12px; bottom: calc(40px + var(--safe-b)); width: 44px; height: 44px;
-  border-radius: 50%; border: 0; background: rgba(30, 36, 45, .78); display: grid; place-items: center;
-  backdrop-filter: blur(8px); opacity: .75;
+  position: absolute; right: 12px; bottom: calc(40px + var(--safe-b)); width: 48px; height: 48px;
+  border-radius: 50%; border: 1px solid rgba(255,255,255,.1); background: var(--glass); display: grid; place-items: center;
+  backdrop-filter: blur(12px) saturate(1.4); -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  box-shadow: 0 4px 16px rgba(0,0,0,.35); transition: transform .12s var(--ease), background .12s;
 }
+.fab:active { transform: scale(.92); }
 .fab svg { fill: none; }
 .fab.left { right: auto; left: 12px; }
 .fab.on { background: var(--accent); color: #06121f; opacity: 1; }
 .keyrow {
-  position: absolute; left: 0; right: 0; bottom: 28px; display: flex; gap: 4px; padding: 6px; z-index: 6;
-  background: rgba(15, 18, 23, .92); backdrop-filter: blur(8px);
+  position: absolute; left: 0; right: 0; bottom: 28px; display: flex; gap: 6px; padding: 6px; z-index: 6;
+  background: rgba(15, 18, 23, .92); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  border-top: 1px solid var(--hair);
+  overflow-x: auto; scrollbar-width: none; touch-action: pan-x; scroll-snap-type: x proximity;
 }
-/* All keys share the row, so every one (arrows included) is always on screen. */
+.keyrow::-webkit-scrollbar { display: none; }
+/* Full-size keys; the row scrolls sideways instead of squeezing or clipping them. */
 .keyrow button {
-  flex: 1 1 0; min-width: 0; padding: 8px 0; border-radius: 8px; border: 0; background: var(--panel-2);
-  font-size: 14px; white-space: nowrap; overflow: hidden;
+  flex: none; min-width: 44px; height: 40px; padding: 0 10px; border-radius: 12px; border: 0; background: var(--panel-2);
+  font-size: 15px; font-weight: 500; white-space: nowrap; display: grid; place-items: center; scroll-snap-align: start;
+  transition: transform .1s var(--ease), background .1s;
 }
-.keyrow button.mod.on { background: var(--accent); color: #06121f; }
+.keyrow button:active { transform: scale(.94); background: #2a323d; }
+.keyrow button svg { fill: none; }
+.keyrow button.mod { background: transparent; box-shadow: inset 0 0 0 1.5px #2f3843; }
+.keyrow button.mod.on { background: var(--accent); color: #06121f; box-shadow: none; }
 #kbd {
   position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0;
   resize: none; font-size: 16px; /* >=16px stops iOS zooming on focus */
@@ -175,7 +248,11 @@ button.primary:disabled { opacity: .5; }
 .gesture-bar.dark { background: transparent; }
 
 .toast {
-  position: fixed; left: 50%; bottom: calc(60px + var(--safe-b)); transform: translateX(-50%);
+  position: fixed; left: 50%; bottom: calc(96px + var(--safe-b)); /* above the Apps dock */ transform: translateX(-50%);
   background: var(--panel-2); padding: 10px 16px; border-radius: 12px; max-width: 90vw; z-index: 20;
   box-shadow: 0 6px 24px rgba(0,0,0,.4); font-size: 14px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation-duration: 0s !important; }
 }

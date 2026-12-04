@@ -24,6 +24,10 @@ Phone and PC talk over your LAN or Tailscale.
 Requirements: Hyprland ≥ 0.56 (Lua config), `ffmpeg`, `notify-send`. NVENC, VAAPI or
 libx264 is chosen automatically.
 
+Tested on [Omarchy](https://omarchy.org) (Arch Linux, Hyprland 0.56.2) with an
+NVIDIA GPU. Other Hyprland setups should work too; the Omarchy-specific bits
+(screensaver class, workspaces 1–5 kept for the bar) are only defaults.
+
 Then open `http://<pc-address>:7878` on the phone, tap **Pair**, and type the
 6-digit code that pops up as a desktop notification.
 

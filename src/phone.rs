@@ -712,8 +712,8 @@ mod tests {
         let cfg = Config::default();
         let g = Geometry::for_viewport(&cfg, 390.0, 816.0, 3.0, 60.0);
         assert_eq!((g.css_w, g.css_h), (388, 816));
-        assert_eq!(g.scale, 2.0); // capped by max_scale
-        assert_eq!((g.px_w, g.px_h), (776, 1632));
+        assert_eq!(g.scale, 3.0); // the phone's own pixel density: sharp text
+        assert_eq!((g.px_w, g.px_h), (1164, 2448));
         assert!(g.px_w.is_multiple_of(2) && g.px_h.is_multiple_of(2));
     }
 

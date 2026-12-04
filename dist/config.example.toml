@@ -15,12 +15,12 @@ interfaces = []
 # H.264 encoder: auto | nvenc | vaapi | x264 (auto probes in that order)
 encoder = "auto"
 vaapi_device = "/dev/dri/renderD128"
-bitrate_kbps = 6000
+bitrate_kbps = 0   # 0 = automatic from the phone's resolution (~16 Mbit/s on a 3x iPhone)
 max_fps = 120   # each phone gets its own display rate (60, 90, 120 Hz) up to this
 
 # Phone screen: apps lay out at the phone's CSS size, rendered at up to max_scale.
-max_scale = 2.0
-max_height_px = 1920
+max_scale = 3.0
+max_height_px = 2800
 # Narrower phones letterbox instead of squeezing apps below this logical width.
 min_width = 360
 

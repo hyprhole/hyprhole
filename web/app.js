@@ -589,7 +589,7 @@ async function connectRTC() {
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.t === 'active') onActive(m);
-    else if (m.t === 'geometry') S.geometry = m.geometry;
+    else if (m.t === 'geometry') { S.geometry = m.geometry; layoutApp(); }
     else if (m.t === 'error') { toast(m.message); if (S.pendingOpen) { S.pendingOpen = null; setStatus(null); hidePlaceholder(false); history.back(); } }
     else if (m.t === 'pong') S.rtt = performance.now() - m.ts;
     else if (m.t === 'chrome') { S.chrome = m; applyChrome(); }
@@ -713,6 +713,8 @@ if (window.visualViewport) {
 
 // ------------------------------------------------------------------ app view input
 
+$('#video').addEventListener('resize', () => layoutApp()); // the stream's size changed
+
 function layoutApp() {
   // The window fills the screen, inside the desktop-style frame when that is on;
   // the gesture bar floats over its bottom edge.
@@ -726,6 +728,15 @@ function layoutApp() {
   v.inset = `${f}px auto auto ${f}px`;
   v.width = `calc(100% - ${2 * f}px)`;
   v.height = `calc(100% - ${bottom + 2 * f}px)`;
+  // Show the stream at exactly one video pixel per screen pixel: its width is rounded
+  // to a multiple of 4, and stretching it the last few pixels to fill blurs all text.
+  const g = S.geometry, vid = $('#video');
+  if (g && g.scale && vid.videoWidth === g.px_w) {
+    const w = g.px_w / g.scale, h = vid.videoHeight / g.scale;
+    v.left = `${f + Math.round(((innerWidth - 2 * f - w) / 2) * g.scale) / g.scale}px`;
+    v.width = `${w}px`;
+    v.height = `${h}px`;
+  }
   const ph = $('#ph').style;
   ph.inset = v.inset;
   ph.width = v.width;

@@ -191,7 +191,7 @@ button.primary:disabled { opacity: .5; }
 .card .chip.on { background: var(--accent); color: #06121f; }
 
 /* ---------- app view */
-#appview { background: #000; padding-top: 0; }
+#appview { background: #000; padding-top: 0; overflow: hidden; }
 #video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top; background: none; }
 /* The card's thumbnail stands in for the window until its first frame is decoded. */
 .placeholder { position: absolute; object-fit: cover; object-position: top; pointer-events: none; }

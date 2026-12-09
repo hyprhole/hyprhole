@@ -956,11 +956,15 @@ $('#btn-copy').addEventListener('click', async () => {
     await navigator.clipboard.writeText(text);
   } catch {
     // Plain-HTTP pages have no navigator.clipboard; a selected textarea still copies.
+    // iOS copies only a focused selection made with setSelectionRange; readonly keeps
+    // its keyboard down and 16px stops it zooming.
     const ta = el('textarea', { readonly: '' });
     ta.value = text;
-    ta.style.cssText = 'position:fixed;opacity:0;top:0';
+    ta.style.cssText = 'position:fixed;opacity:0;top:0;font-size:16px';
     document.body.append(ta);
+    ta.focus({ preventScroll: true });
     ta.select();
+    ta.setSelectionRange(0, text.length);
     const ok = document.execCommand('copy');
     ta.remove();
     if (S.kbdOpen) $('#kbd').focus();

@@ -238,6 +238,8 @@ impl Phone {
              if HYPRHOLE_ANIM_RULE then HYPRHOLE_ANIM_RULE:set_enabled(false) end; \
              HYPRHOLE_ANIM_RULE = hl.window_rule({{ match = {{ workspace = {ws} }}, no_anim = true, idle_inhibit = \"always\" }}); \
              hl.monitor({{ output = {mon}, mode = {mode}, position = \"-20000x0\", scale = {scale} }}); \
+             if HYPRHOLE_NO_WARPS == nil then HYPRHOLE_NO_WARPS = hl.get_config(\"cursor.no_warps\") end; \
+             hl.config({{ cursor = {{ no_warps = true }} }}); \
              hl.device({{ name = {touch}, output = {mon} }})",
             ws = lua_str(&self.ws_sel()),
             mon = lua_str(&c.monitor_name),
@@ -373,6 +375,17 @@ impl Phone {
         self.announce(Some(&client));
         tracing::info!("opened {} ({}) on phone", client.class, addr);
         Ok(())
+    }
+
+    /// Give the window on the phone keyboard focus again if the desktop took it (a click or
+    /// mouse move there), so phone typing never lands in a desktop window. The cursor
+    /// stays on the desktop: `cursor.no_warps` is on while a phone is connected.
+    pub async fn focus_active(&self) {
+        let Some(addr) = self.active().await else { return };
+        let focused = self.hypr.active_window().await.ok().flatten().map(|c| norm_addr(&c.address));
+        if focused.as_deref() != Some(addr.as_str()) {
+            let _ = self.win("hl.dsp.focus", &addr, "").await;
+        }
     }
 
     /// Fullscreen `addr` on the phone without telling the app (no app-side fullscreen mode
@@ -604,7 +617,8 @@ impl Phone {
         self.hypr
             .eval(
                 "if HYPRHOLE_WS_RULE then HYPRHOLE_WS_RULE:set_enabled(false); HYPRHOLE_WS_RULE = nil end; \
-                 if HYPRHOLE_ANIM_RULE then HYPRHOLE_ANIM_RULE:set_enabled(false); HYPRHOLE_ANIM_RULE = nil end",
+                 if HYPRHOLE_ANIM_RULE then HYPRHOLE_ANIM_RULE:set_enabled(false); HYPRHOLE_ANIM_RULE = nil end; \
+                 if HYPRHOLE_NO_WARPS ~= nil then hl.config({ cursor = { no_warps = HYPRHOLE_NO_WARPS } }); HYPRHOLE_NO_WARPS = nil end",
             )
             .await
             .ok();

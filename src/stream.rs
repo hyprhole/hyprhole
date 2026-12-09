@@ -577,10 +577,17 @@ async fn handle_ctl(ctx: &Arc<Ctx>, dc: &Arc<dyn DataChannel>, ctl: Ctl) -> Resu
             }
         }
         Ctl::Cursor { show } => wl.stream_cursor(show),
-        Ctl::Paste { text } => crate::clip::paste(ctx, &text).await?,
+        Ctl::Paste { text } => {
+            ctx.phone.focus_active().await;
+            crate::clip::paste(ctx, &text).await?
+        }
         Ctl::Clipboard { text } => crate::clip::set(&text).await?,
-        Ctl::Text { s } => wl.input(InputEv::Text(s)),
+        Ctl::Text { s } => {
+            ctx.phone.focus_active().await;
+            wl.input(InputEv::Text(s))
+        }
         Ctl::Key { name, mods } => {
+            ctx.phone.focus_active().await;
             if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 wl.input(InputEv::Key { name, mods: mods.unwrap_or(0) });
             }

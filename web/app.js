@@ -193,6 +193,7 @@ async function boot() {
     setTimeout(boot, 3000);
     return;
   }
+  S.build = st.build;
   S.host = st.host || 'Desktop';
   $('#host-name').textContent = S.host;
   $('#pair-host').textContent = `Connect to ${S.host}`;
@@ -490,12 +491,15 @@ function openWindow(addr, thumb) {
 function revealWhenDecoded() {
   const v = $('#video'), ph = $('#ph'), src = ph.src, t = performance.now();
   if (!v.requestVideoFrameCallback) return setTimeout(() => { if (ph.src === src) hidePlaceholder(true); }, 300);
+  // Safari's receiveTime isn't on the performance.now() clock, so it alone could keep the
+  // low-res thumbnail up forever; any frame shown 400 ms on counts too, and 2 s is the limit.
   const cb = (now, meta) => {
     if (ph.hidden || ph.src !== src) return;
-    if (meta.receiveTime !== undefined && meta.receiveTime < t) return v.requestVideoFrameCallback(cb);
+    if (meta.receiveTime !== undefined && meta.receiveTime < t && now - t < 400) return v.requestVideoFrameCallback(cb);
     hidePlaceholder(true);
   };
   v.requestVideoFrameCallback(cb);
+  setTimeout(() => { if (ph.src === src) hidePlaceholder(true); }, 2000);
 }
 
 function hidePlaceholder(fade) {
@@ -668,6 +672,13 @@ function setConn(ok) {
   d.classList.toggle('bad', ok === false);
   $('#conn-text').textContent = ok === true ? 'Connected' : ok === false ? 'Offline · retrying' : 'Connecting…';
 }
+
+// iOS resumes the installed app from memory, so it would keep running old code after
+// the desktop updates; reload when the desktop serves a different build.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !S.build) return;
+  api('/api/status').then((st) => { if (st.build && st.build !== S.build) location.reload(); }).catch(() => {});
+});
 
 document.addEventListener('visibilitychange', () => {
   // Leaving or closing the app hands the window straight back to the PC.

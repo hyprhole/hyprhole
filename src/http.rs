@@ -78,10 +78,18 @@ macro_rules! png {
 
 // ------------------------------------------------------------------ handlers
 
+/// Changes whenever the phone app's files do, so an open app knows to reload.
+fn web_build() -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    (include_str!("../web/app.js"), include_str!("../web/style.css"), include_str!("../web/index.html")).hash(&mut h);
+    format!("{:x}", h.finish())
+}
+
 async fn status(State(ctx): St, headers: HeaderMap) -> impl IntoResponse {
     let paired = token_from(&headers).and_then(|t| ctx.auth.check(&t)).is_some();
     let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default().trim().to_string();
-    Json(json!({ "paired": paired, "host": host, "version": env!("CARGO_PKG_VERSION") }))
+    Json(json!({ "paired": paired, "host": host, "version": env!("CARGO_PKG_VERSION"), "build": web_build() }))
 }
 
 #[derive(Deserialize)]

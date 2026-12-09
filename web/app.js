@@ -95,6 +95,7 @@ function show(name, push = true) {
     setKeyboard(false);
     cancelTouches();
     hidePlaceholder(false);
+    hideCopy();
     send({ t: 'home' });
   }
   if (name === 'recents') startThumbs(); else stopThumbs();
@@ -558,6 +559,9 @@ function viewport() {
 }
 
 async function connectRTC() {
+  // A retry timer set before the phone slept would otherwise fire on wake and
+  // replace this connection with yet another one.
+  clearTimeout(scheduleReconnect.t);
   if (S.pc) { try { S.pc.close(); } catch {} }
   setConn(null);
   const pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle' });
@@ -566,6 +570,7 @@ async function connectRTC() {
   const dc = pc.createDataChannel('ctl', { ordered: true });
   S.dc = dc;
   dc.onopen = () => {
+    if (pc !== S.pc) return;
     S.connected = true;
     S.retry = 0;
     setConn(true);
@@ -573,8 +578,10 @@ async function connectRTC() {
     send({ t: 'cursor', show: S.cursor });
     if (S.openOnConnect) { openWindow(S.openOnConnect); S.openOnConnect = null; }
   };
-  dc.onclose = () => { S.connected = false; setConn(false); };
+  // A replaced connection's channel closes late; it must not mark the new one offline.
+  dc.onclose = () => { if (pc === S.pc) { S.connected = false; setConn(false); } };
   dc.onmessage = (e) => {
+    if (pc !== S.pc) return;
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.t === 'active') onActive(m);
@@ -582,7 +589,8 @@ async function connectRTC() {
     else if (m.t === 'error') { toast(m.message); if (S.pendingOpen) { S.pendingOpen = null; setStatus(null); hidePlaceholder(false); history.back(); } }
     else if (m.t === 'pong') S.rtt = performance.now() - m.ts;
     else if (m.t === 'chrome') { S.chrome = m; applyChrome(); }
-    else if (m.t === 'clipboard') { if (navigator.clipboard) navigator.clipboard.writeText(m.text).catch(() => {}); }
+    else if (m.t === 'clipboard') onDesktopCopy(m.text);
+    else if (m.t === 'selection') offerCopy(m.text, 'Copy');
     else if (m.t === 'notify') notify(m);
     else if (m.t === 'ime') onIme(m);
   };
@@ -602,16 +610,39 @@ async function connectRTC() {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     await waitGathering(pc, 1500);
+    if (pc !== S.pc) return; // replaced meanwhile; don't let this offer take over the session
     const vp = viewport();
     S.lastViewport = `${vp.w}x${vp.h}@${vp.dpr}`;
     const answer = await api('/api/session', { method: 'POST', body: { offer: pc.localDescription, viewport: vp } });
     await pc.setRemoteDescription(answer);
   } catch (e) {
+    if (pc !== S.pc) return;
     if (e.status === 401) return location.reload();
     toast(`Connection failed: ${e.message}`);
     scheduleReconnect();
   }
 }
+
+// Every 5 s while a window is open, tell the PC what this phone receives, for its log.
+setInterval(async () => {
+  if (!S.connected || S.screen !== 'appview' || !S.pc) return;
+  const r = await S.pc.getStats();
+  let v, pair;
+  r.forEach((x) => {
+    if (x.type === 'inbound-rtp' && x.kind === 'video') v = x;
+    if (x.type === 'candidate-pair' && x.nominated && x.state === 'succeeded') pair = x;
+  });
+  if (!v) return;
+  const prev = S.statsPrev || {}, dt = (v.timestamp - (prev.timestamp || v.timestamp)) / 1000;
+  const kbps = dt > 0 ? Math.round(((v.bytesReceived - prev.bytesReceived) * 8) / dt / 1000) : 0;
+  S.statsPrev = v;
+  const end = (id) => { const c = id && r.get(id); return c ? `${c.candidateType} ${c.address || c.ip}` : '?'; };
+  const vid = $('#video'), box = vid.getBoundingClientRect();
+  send({ t: 'stats', s: `${v.frameWidth}x${v.frameHeight} ${Math.round(v.framesPerSecond || 0)}fps ${kbps}kbps `
+    + `lost ${v.packetsLost} nack ${v.nackCount} pli ${v.pliCount} freezes ${v.freezeCount ?? '?'} `
+    + `shown ${Math.round(box.width * devicePixelRatio)}x${Math.round(box.height * devicePixelRatio)}dp `
+    + `path ${pair ? `${end(pair.localCandidateId)} -> ${end(pair.remoteCandidateId)} rtt ${Math.round((pair.currentRoundTripTime || 0) * 1000)}ms` : '?'}` });
+}, 5000);
 
 function waitGathering(pc, ms) {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
@@ -708,14 +739,18 @@ function layoutApp() {
   }
 }
 
-/** Map a client point to normalised coordinates over the video content (object-fit: contain). */
+/** Map a client point to normalised coordinates over the video content. The video
+ *  fills the width, top-aligned (object-fit: cover); while the keyboard is up the
+ *  stream keeps its full height and the phone screen is only its top rows. */
 function norm(cx, cy) {
   const v = $('#video');
   const r = v.getBoundingClientRect();
   const vw = v.videoWidth || r.width, vh = v.videoHeight || r.height;
-  const s = Math.min(r.width / vw, r.height / vh);
-  const w = vw * s, h = vh * s;
-  const ox = r.left + (r.width - w) / 2, oy = r.top + (r.height - h) / 2;
+  const g = S.geometry;
+  const rows = g && g.px_w === vw && g.px_h < vh ? g.px_h : vh;
+  const s = Math.max(r.width / vw, r.height / vh);
+  const w = vw * s, h = rows * s;
+  const ox = r.left + (r.width - w) / 2, oy = r.top;
   return { x: (cx - ox) / w, y: (cy - oy) / h, w, h };
 }
 
@@ -861,6 +896,56 @@ function bindTouch() {
     send({ t: 'scroll', dx: e.deltaX / p.w, dy: e.deltaY / p.h });
   }, { passive: false });
 }
+
+// ------------------------------------------------------------------ copy
+
+// Phones only let a page write the clipboard during a tap. Text selected in the app
+// (double-tap a word, or drag) or copied on the PC gets a Copy bubble by the finger;
+// tapping it is that tap.
+let lastTouch = null;
+$('#touch').addEventListener('pointerdown', (e) => { lastTouch = { x: e.clientX, y: e.clientY }; hideCopy(); }, true);
+
+function offerCopy(text, label) {
+  if (S.screen !== 'appview' || !text.trim()) return;
+  const b = $('#btn-copy');
+  b.dataset.text = text;
+  b.textContent = label;
+  const r = $('#appview').getBoundingClientRect();
+  const at = lastTouch || { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  b.style.left = `${Math.min(r.width - 60, Math.max(60, at.x - r.left))}px`;
+  b.style.top = `${Math.max(56, at.y - r.top - 28)}px`;
+  b.hidden = false;
+  clearTimeout(offerCopy.t);
+  offerCopy.t = setTimeout(hideCopy, 6000);
+}
+
+function hideCopy() { $('#btn-copy').hidden = true; }
+
+function onDesktopCopy(text) {
+  if (!navigator.clipboard) return offerCopy(text, 'Copy to phone');
+  navigator.clipboard.writeText(text).catch(() => offerCopy(text, 'Copy to phone'));
+}
+
+$('#btn-copy').addEventListener('pointerdown', (e) => e.preventDefault()); // keep the keyboard up
+$('#btn-copy').addEventListener('click', async () => {
+  const text = $('#btn-copy').dataset.text;
+  hideCopy();
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Plain-HTTP pages have no navigator.clipboard; a selected textarea still copies.
+    const ta = el('textarea', { readonly: '' });
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;opacity:0;top:0';
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if (S.kbdOpen) $('#kbd').focus();
+    if (!ok) return toast('Could not copy');
+  }
+  toast('Copied', 1200);
+});
 
 // ------------------------------------------------------------------ keyboard
 

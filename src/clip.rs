@@ -52,18 +52,23 @@ fn paste_mods(class: Option<&str>) -> u32 {
     if terminal { MOD_CTRL | MOD_SHIFT } else { MOD_CTRL }
 }
 
-/// Forward desktop clipboard changes to the phone while a window is open on it, until
-/// the returned task is aborted (which kills `wl-paste`).
-pub fn watch(ctx: Arc<Ctx>) -> tokio::task::JoinHandle<()> {
+/// Forward desktop clipboard changes (or, with `primary`, text selections) to the phone
+/// while a window is open on it, until the returned task is aborted (which kills `wl-paste`).
+pub fn watch(ctx: Arc<Ctx>, primary: bool) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // One NUL-terminated record per change. Password managers (KeePassXC, …) mark
         // secrets with x-kde-passwordManagerHint; those never leave the desktop.
         let script = format!(
-            "if wl-paste --list-types | grep -qx x-kde-passwordManagerHint; then cat >/dev/null; \
-             else head -c {MAX_TEXT}; fi; printf '\\0'"
+            "if wl-paste {p} --list-types | grep -qx x-kde-passwordManagerHint; then cat >/dev/null; \
+             else head -c {MAX_TEXT}; fi; printf '\\0'",
+            p = if primary { "--primary" } else { "" }
         );
+        let mut args = vec!["--no-newline", "--type", "text", "--watch", "sh", "-c", &script];
+        if primary {
+            args.insert(0, "--primary");
+        }
         let child = Command::new("wl-paste")
-            .args(["--no-newline", "--type", "text", "--watch", "sh", "-c", &script])
+            .args(&args)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
@@ -88,7 +93,8 @@ pub fn watch(ctx: Arc<Ctx>) -> tokio::task::JoinHandle<()> {
                     continue;
                 }
                 if ctx.phone.active().await.is_some() {
-                    let _ = ctx.phone.events.send(PhoneEvent::Clipboard { text });
+                    let ev = if primary { PhoneEvent::Selection { text } } else { PhoneEvent::Clipboard { text } };
+                    let _ = ctx.phone.events.send(ev);
                 }
             }
         }

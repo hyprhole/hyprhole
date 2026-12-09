@@ -1,7 +1,7 @@
 //! Live window list, refreshed from Hyprland events and broadcast to clients.
 
 use crate::apps::App;
-use crate::hypr::{Hypr, norm_addr};
+use crate::hypr::{Client, Hypr, norm_addr};
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,6 +53,20 @@ fn match_app(apps: &[App], class: &str) -> Option<String> {
         .map(|a| a.id.clone())
 }
 
+/// Fixed order for the phone's window list: numbered workspaces first (WS 1, WS 2, …),
+/// then named and hidden ones, and left to right, top to bottom within a workspace.
+fn order_key(c: &Client) -> (u8, i64, i32, i32) {
+    let ws = &c.workspace;
+    let group = if ws.id > 0 {
+        0
+    } else if ws.name.starts_with("special") {
+        2
+    } else {
+        1
+    };
+    (group, ws.id, c.at[0], c.at[1])
+}
+
 impl Windows {
     pub fn new() -> Self {
         let (changed, _) = broadcast::channel(16);
@@ -71,7 +85,7 @@ impl Windows {
                 && !(c.class.is_empty() && c.title.is_empty())
                 && !hidden.iter().any(|h| h.eq_ignore_ascii_case(&c.class))
         });
-        clients.sort_by_key(|c| c.focus_history_id);
+        clients.sort_by_key(order_key);
         let apps = apps.read().await;
         let list: Vec<WindowInfo> = clients
             .into_iter()
@@ -124,5 +138,33 @@ impl Windows {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_keep_workspace_order() {
+        let c = |addr: &str, id: i64, name: &str, x: i32, focus: i64| -> Client {
+            serde_json::from_value(serde_json::json!({
+                "address": addr, "at": [x, 0], "size": [100, 100],
+                "workspace": { "id": id, "name": name }, "focusHistoryID": focus,
+            }))
+            .unwrap()
+        };
+        // Most recently focused first, as Hyprland reports them.
+        let mut v = vec![
+            c("ws5", 5, "5", 0, 0),
+            c("hidden", -98, "special:magic", 0, 1),
+            c("ws1-right", 1, "1", 900, 2),
+            c("named", -1337, "notes", 0, 3),
+            c("ws1-left", 1, "1", 0, 4),
+            c("ws2", 2, "2", 0, 5),
+        ];
+        v.sort_by_key(order_key);
+        let order: Vec<&str> = v.iter().map(|c| c.address.as_str()).collect();
+        assert_eq!(order, ["ws1-left", "ws1-right", "ws2", "ws5", "named", "hidden"]);
     }
 }

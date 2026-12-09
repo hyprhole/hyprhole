@@ -77,6 +77,7 @@ Plain HTTP works in the browser without installing.
 | App view | mouse plugged into the phone | the desktop pointer shows in the video; it hides again on your next touch |
 | App view | ⌨ button | phone keyboard plus Esc/Tab/Ctrl/Alt/Super/arrows/Paste row |
 | App view | Paste key | pastes the phone's clipboard into the app |
+| App view | select text (double-tap a word, or drag) | a Copy bubble appears by your finger; tap it to copy to the phone |
 | Windows | tap a card | open that window on the phone (it zooms up from its card) |
 | App view | ‹ button, bottom left | back to Windows, and the window goes back to the PC at once |
 
@@ -109,7 +110,8 @@ show the same thing.
 | Desktop notifications | off | per phone (PWA): asks permission to show the desktop's notifications; tapping one opens its window |
 
 Text you copy on the desktop while a window is open on the phone lands in the phone's
-clipboard. In the installed PWA, *Share → Hyprhole* sends files to `~/Downloads` and
+clipboard (on iPhone, which only allows that during a tap, through a *Copy to phone*
+bubble). In the installed PWA, *Share → Hyprhole* sends files to `~/Downloads` and
 pastes text or links into the open window. While a window is open, the status bar and
 letterbox take the window's edge colours (when Window borders is off).
 
@@ -209,7 +211,8 @@ phone (PWA) ──HTTPS──▶ axum API: pairing, windows, thumbnails, apps, S
   (`chrome`, at most 4/s) so it can match its status and navigation bars.
 - **Refresh rate**: the phone sends its display rate (`hz`); the phone monitor runs at
   that rate and capture is capped to it, up to `max_fps` (default 120).
-- **Clipboard**: `wl-paste --watch` while a phone is connected; text copied on the
+- **Clipboard**: `wl-paste --watch` (and `--primary --watch` for the Copy bubble on
+  selected text) while a phone is connected; text copied or selected on the
   desktop goes to the phone only while a window is open on it, and never when a password
   manager marks it secret (`x-kde-passwordManagerHint`). `paste` from the phone sets the
   desktop clipboard with `wl-copy` and sends Ctrl+V (Ctrl+Shift+V in terminals).

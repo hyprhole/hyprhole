@@ -78,6 +78,7 @@ enum Ctl {
     Text { s: String },
     Key { name: String, mods: Option<u32> },
     Ping { ts: f64 },
+    Stats { s: String },
 }
 
 pub struct Session {
@@ -254,7 +255,8 @@ impl StreamMgr {
         crate::ime::pause(&ctx.cfg.input_method_service).await;
         ctx.wl.input_bind(ctx.phone.monitor_name());
         ctx.touch.start();
-        let clipboard = crate::clip::watch(ctx.clone());
+        let clipboard = crate::clip::watch(ctx.clone(), false);
+        let selection = crate::clip::watch(ctx.clone(), true);
         let follow = {
             let ctx = ctx.clone();
             let mut events = ctx.phone.events.subscribe();
@@ -302,7 +304,7 @@ impl StreamMgr {
         });
 
         *self.current.lock().await =
-            Some(Session { id, pc, encoder: Some(encoder), tasks: vec![fwd, dc_task, follow, clipboard] });
+            Some(Session { id, pc, encoder: Some(encoder), tasks: vec![fwd, dc_task, follow, clipboard, selection] });
         tracing::info!("session {id} negotiated ({}x{})", geom.px_w, geom.px_h);
         Ok(local)
     }
@@ -584,6 +586,8 @@ async fn handle_ctl(ctx: &Arc<Ctx>, dc: &Arc<dyn DataChannel>, ctl: Ctl) -> Resu
             }
         }
         Ctl::Ping { ts } => send_json(dc, &serde_json::json!({ "t": "pong", "ts": ts })).await,
+        // What the phone receives (resolution, frame rate, loss, network path).
+        Ctl::Stats { s } => tracing::info!("phone video: {}", s.chars().take(300).collect::<String>()),
     }
     Ok(())
 }

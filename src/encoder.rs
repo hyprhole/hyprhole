@@ -183,6 +183,7 @@ impl Encoder {
                 let mut ff: Option<Ffmpeg> = None;
                 let mut seen = 0u64;
                 let mut last: Option<Arc<Frame>> = None;
+                let mut zeros: Vec<u8> = Vec::new();
                 while !stop2.load(Ordering::Relaxed) {
                     // Resend the last frame once a second when nothing changes, so
                     // late joiners and lost keyframes recover.
@@ -191,8 +192,12 @@ impl Encoder {
                     seen = seq;
                     let Some(frame) = frame else { continue };
                     last = Some(frame.clone());
-                    let dims = (frame.width, frame.height, frame.format.ffmpeg());
-                    if ff.as_ref().is_none_or(|f| f.dims != dims) {
+                    // A shorter frame of the same width (the phone keyboard opened) is padded
+                    // with black rows instead of restarting ffmpeg, which stalls the video.
+                    let fits = |f: &Ffmpeg| {
+                        f.dims.0 == frame.width && f.dims.1 >= frame.height && f.dims.2 == frame.format.ffmpeg()
+                    };
+                    if ff.as_ref().is_none_or(|f| !fits(f)) {
                         ff = None;
                         match spawn_ffmpeg(kind, &cfg, &frame, port) {
                             Ok(f) => ff = Some(f),
@@ -214,6 +219,13 @@ impl Encoder {
                             .take(frame.height as usize)
                             .try_for_each(|r| f.stdin.write_all(&r[..row]))
                     };
+                    let pad = (f.dims.1 - frame.height) as usize * row;
+                    let res = res.and_then(|()| {
+                        if zeros.len() < pad {
+                            zeros.resize(pad, 0);
+                        }
+                        f.stdin.write_all(&zeros[..pad])
+                    });
                     if let Err(e) = res {
                         tracing::warn!("encoder pipe: {e}; restarting");
                         ff = None;

@@ -192,7 +192,7 @@ button.primary:disabled { opacity: .5; }
 
 /* ---------- app view */
 #appview { background: #000; padding-top: 0; }
-#video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: none; }
+#video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top; background: none; }
 /* The card's thumbnail stands in for the window until its first frame is decoded. */
 .placeholder { position: absolute; object-fit: cover; object-position: top; pointer-events: none; }
 .hero { position: fixed; z-index: 30; object-fit: cover; object-position: top; pointer-events: none; }
@@ -227,6 +227,17 @@ button.primary:disabled { opacity: .5; }
 .type-pill svg { fill: none; stroke: currentColor; }
 .type-pill:active { transform: translateX(-50%) scale(.94); }
 @keyframes pill-in { from { opacity: 0; transform: translate(-50%, 8px); } }
+.copy-bubble {
+  position: absolute; z-index: 7; transform: translate(-50%, -100%); height: 36px; padding: 0 16px;
+  border: 0; border-radius: 10px; background: rgba(40, 40, 44, .96); color: #fff; font-size: 15px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.45); animation: bubble-in .14s var(--ease);
+}
+.copy-bubble::after {
+  content: ''; position: absolute; left: 50%; bottom: -6px; margin-left: -6px;
+  border: 6px solid transparent; border-bottom: 0; border-top-color: rgba(40, 40, 44, .96);
+}
+.copy-bubble:active { background: rgba(70, 70, 76, .96); }
+@keyframes bubble-in { from { opacity: 0; transform: translate(-50%, -100%) scale(.9); } }
 .keyrow {
   position: absolute; left: 0; right: 0; bottom: 28px; display: flex; gap: 6px; padding: 6px; z-index: 6;
   background: rgba(15, 18, 23, .92); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);

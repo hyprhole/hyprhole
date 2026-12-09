@@ -116,6 +116,10 @@ pub enum PhoneEvent {
     Clipboard {
         text: String,
     },
+    /// Text selected in the window on the phone (the desktop's primary selection).
+    Selection {
+        text: String,
+    },
     /// A desktop notification; `addr` is the window of the app that sent it, if known.
     Notify {
         id: u32,
